@@ -63,8 +63,8 @@
   --graph-muted: #a9b8d2;
   --graph-accent: #a8baff;
 }
-.kubernetes-canvas { position: relative; overflow: hidden; height: clamp(365px, calc(100dvh - 385px), 740px); color: var(--graph-text); background: radial-gradient(circle, #33445f 1px, transparent 1.2px) 0 0/22px 22px, var(--graph-bg); cursor: grab; touch-action: none; }
-.kubernetes-canvas.is-panning { cursor: grabbing; }
+.kubernetes-canvas { position: relative; overflow: hidden; height: clamp(365px, calc(100dvh - 385px), 740px); color: var(--graph-text); background: radial-gradient(circle, #33445f 1px, transparent 1.2px) 0 0/22px 22px, var(--graph-bg); cursor: grab; touch-action: none; user-select: none; }
+.kubernetes-canvas.is-panning, .kubernetes-canvas.is-panning button { cursor: grabbing; }
 .kubernetes-scene { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .kubernetes-graph-column { position: absolute; display: flex; align-items: center; gap: 7px; color: #bbcae6; font-size: .82rem; font-weight: 680; }
 .kubernetes-graph-column svg, .kubernetes-graph-host svg { width: 16px; height: 16px; color: var(--graph-accent); }
@@ -108,6 +108,14 @@
 .kubernetes-canvas-tools .icon-button { width: 28px; height: 28px; min-width: 28px; min-height: 28px; color: var(--graph-text); background: #22324c; border-color: var(--graph-line); }
 .kubernetes-canvas-tools .icon-button:hover { background: #33496b; }
 .kubernetes-canvas-tools svg { width: 13px; height: 13px; }
+.kubernetes-canvas-tools [data-lucide="minimize"],
+.kubernetes-workbench[data-kubernetes-fullscreen-active] .kubernetes-canvas-tools [data-lucide="maximize"] { display: none; }
+.kubernetes-workbench[data-kubernetes-fullscreen-active] .kubernetes-canvas-tools [data-lucide="minimize"] { display: inline-flex; }
+.kubernetes-workbench:is(:fullscreen, [data-kubernetes-fullscreen-active]) { width: 100%; height: 100%; grid-template-rows: minmax(0, 1fr); border: 0; border-radius: 0; }
+.kubernetes-workbench:is(:fullscreen, [data-kubernetes-fullscreen-active]) .kubernetes-ledger { display: flex; flex-direction: column; min-height: 0; }
+.kubernetes-workbench:is(:fullscreen, [data-kubernetes-fullscreen-active]) .kubernetes-topology-pane { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.kubernetes-workbench:is(:fullscreen, [data-kubernetes-fullscreen-active]) .kubernetes-canvas { height: auto; flex: 1; min-height: 0; }
+.kubernetes-topology-fullscreen-dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; }
 
 .kubernetes-resource-facts { display: grid; gap: 6px; margin: 0; }
 .kubernetes-resource-facts > div { display: grid; grid-template-columns: minmax(64px, .35fr) minmax(0, 1fr); gap: 7px; font-size: .74rem; }

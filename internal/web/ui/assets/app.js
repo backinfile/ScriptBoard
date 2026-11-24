@@ -14,6 +14,8 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     "timer": '<path d="M10 2h4M12 14l3-3"/><circle cx="12" cy="14" r="8"/>',
     "move": '<path d="m5 9-3 3 3 3m4-10 3-3 3 3m4 4 3 3-3 3m-4 4-3 3-3-3M2 12h20M12 2v20"/>',
     "locate-fixed": '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
+    "maximize": '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3m-5 13h3a2 2 0 0 0 2-2v-3m-13 5H5a2 2 0 0 1-2-2v-3"/>',
+    "minimize": '<path d="M8 3v3a2 2 0 0 1-2 2H3m13-5v3a2 2 0 0 0 2 2h3m-5 13v-3a2 2 0 0 1 2-2h3m-13 5v-3a2 2 0 0 0-2-2H3"/>',
     "undo-2": '<path d="M3 7v6h6M3 13a8 8 0 1 1 2.5 5.5"/>',
     "chevron-left": '<path d="m15 18-6-6 6-6"/>',
     "chevron-up": '<path d="m18 15-6-6-6 6"/>',

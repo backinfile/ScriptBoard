@@ -1071,6 +1071,8 @@ var webMessages = map[string]localizedMessage{
 	"kubernetes.zoom_out":                           {"缩小", "Zoom out"},
 	"kubernetes.zoom_in":                            {"放大", "Zoom in"},
 	"kubernetes.fit_topology":                       {"适应视口", "Fit topology"},
+	"kubernetes.fullscreen":                         {"全屏", "Full screen"},
+	"kubernetes.exit_fullscreen":                    {"退出全屏", "Exit full screen"},
 	"kubernetes.no_resources":                       {"无匹配资源", "No matching resources"},
 	"kubernetes.connection_ready":                   {"已连接", "Connected"},
 	"kubernetes.pods_ready":                         {"Pod 就绪", "Pods ready"},

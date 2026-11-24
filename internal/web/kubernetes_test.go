@@ -135,6 +135,9 @@ func TestKubernetesPageSeparatesConnectionsFromSelectedClusterMonitoring(t *test
 			t.Fatalf("configured page missing %q: %s", expected, page)
 		}
 	}
+	if !bytes.Contains(page, []byte(`data-kubernetes-fullscreen data-enter-label="Full screen" data-exit-label="Exit full screen" aria-label="Full screen"`)) {
+		t.Fatal("configured page is missing the topology fullscreen button and labels")
+	}
 	response, err = client.Get(serverURL + "/monitor/kubernetes?tab=connections")
 	if err != nil {
 		t.Fatal(err)

@@ -292,6 +292,68 @@
     const services = new Set(graph.edges.filter(edge => edge.kind === "route" && pods.has(edge.to)).map(edge => edge.from));
     return new Set(graph.edges.filter(edge => direct.includes(edge) || pods.has(edge.from) || pods.has(edge.to) || edge.kind === "route" && services.has(edge.to)));
   }
+  function setupFullscreen(workbench, pane, button, cleanups) {
+    if (!button) return { toggle() {}, exit() {} };
+    let overlay = null, disposed = false;
+    const active = () => overlay?.open || document.fullscreenElement === workbench;
+    function sync() {
+      const expanded = active();
+      const label = expanded ? button.dataset.exitLabel : button.dataset.enterLabel;
+      workbench.toggleAttribute("data-kubernetes-fullscreen-active", expanded);
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+    function restoreOverlay() {
+      overlay.before(workbench);
+      overlay.remove();
+      overlay = null;
+      sync();
+      if (!pane.hidden && !disposed) button.focus({ preventScroll: true });
+    }
+    function exit() {
+      if (overlay) {
+        overlay.removeEventListener("close", restoreOverlay);
+        overlay.close();
+        restoreOverlay();
+      }
+      if (document.fullscreenElement === workbench) document.exitFullscreen().catch(() => {});
+    }
+    async function toggle() {
+      if (active()) { exit(); return; }
+      if (document.fullscreenEnabled && typeof workbench.requestFullscreen === "function") {
+        button.disabled = true;
+        try {
+          await workbench.requestFullscreen();
+          if (pane.hidden || disposed) exit();
+          else sync();
+          return;
+        } catch {
+          // Embedded monitors may need a viewport dialog instead of browser fullscreen.
+        } finally {
+          button.disabled = false;
+          if (active() && !pane.hidden && !disposed) button.focus({ preventScroll: true });
+        }
+      }
+      if (pane.hidden || disposed || !workbench.isConnected) return;
+      overlay = document.createElement("dialog");
+      overlay.className = "kubernetes-topology-fullscreen-dialog";
+      overlay.setAttribute("aria-label", button.dataset.enterLabel);
+      overlay.addEventListener("close", restoreOverlay, { once: true });
+      workbench.before(overlay);
+      overlay.append(workbench);
+      overlay.showModal();
+      sync();
+      button.focus({ preventScroll: true });
+    }
+    document.addEventListener("fullscreenchange", sync);
+    cleanups.push(() => {
+      disposed = true;
+      document.removeEventListener("fullscreenchange", sync);
+      exit();
+    });
+    return { toggle, exit };
+  }
+
   function setup(root, { renderIcons, openWorkload, showResource, closeDetails, cleanups, locale }) {
     const pane = root.querySelector("[data-kubernetes-topology-pane]");
     if (!pane) return null;
@@ -299,13 +361,15 @@
     const scene = pane.querySelector("[data-kubernetes-scene]");
     const message = pane.querySelector("[data-kubernetes-topology-message]");
     const zoomValue = pane.querySelector("[data-kubernetes-zoom-value]");
+    const fullscreenButton = pane.querySelector("[data-kubernetes-fullscreen]");
+    const fullscreen = setupFullscreen(pane.closest("[data-kubernetes-workbench]"), pane, fullscreenButton, cleanups);
     const words = labels[locale] || labels.en;
     const expanded = new Map();
     const camera = { x: 0, y: 0, zoom: 1, fit: "initial", height: 440 };
     let resources = new Map(), errors = {}, selected = "", focusTrigger = null;
     let loadedScope = "", snapshotRequest = null, eventRequest = null;
     let connection = root.dataset.kubernetesConnection, cameraScope = "";
-    let drag = null;
+    let drag = null, suppressClick = false;
     const mode = () => root.dataset.kubernetesTopologyMode;
     const hostLabel = key => key === UNKNOWN_HOST ? words.unmapped : key.slice(5);
     const params = () => new URLSearchParams(location.search);
@@ -491,6 +555,7 @@
       });
       pane.hidden = view !== "topology";
       if (pane.hidden) {
+        fullscreen.exit();
         if (force) loadedScope = "";
         if (selected && loadedScope !== snapshotURL().toString()) loadSnapshot();
         return;
@@ -645,25 +710,44 @@
       } else if (control) {
         if (control === "fit") fitScene();
         else zoom(control === "in" ? 1.2 : 1 / 1.2);
+      } else if (button === fullscreenButton) {
+        fullscreen.toggle();
       }
     }
 
     function pointerDown(event) {
-      if (event.button !== 0 || event.target.closest("button")) return;
-      drag = { x: event.clientX - camera.x, y: event.clientY - camera.y, id: event.pointerId };
-      canvas.setPointerCapture(event.pointerId);
-      canvas.classList.add("is-panning");
+      if (event.button !== 0 || !event.isPrimary || drag) return;
+      suppressClick = false;
+      drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, x: camera.x, y: camera.y };
     }
     function pointerMove(event) {
-      if (!drag || drag.id !== event.pointerId) return;
-      camera.x = event.clientX - drag.x;
-      camera.y = event.clientY - drag.y;
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
+      if (!suppressClick) {
+        if (Math.hypot(dx, dy) < 5) return;
+        // Capture once the pointer is dragging so node buttons still receive ordinary clicks.
+        canvas.setPointerCapture(event.pointerId);
+        canvas.classList.add("is-panning");
+        suppressClick = true;
+      }
+      camera.x = drag.x + dx;
+      camera.y = drag.y + dy;
       camera.fit = false;
       drawCamera();
     }
-    function pointerEnd() {
+    function pointerEnd(event) {
+      if (drag?.id !== event.pointerId) return;
       drag = null;
       canvas.classList.remove("is-panning");
+    }
+    function lostPointerCapture(event) {
+      if (event.target === canvas) pointerEnd(event);
+    }
+    function blockDragClick(event) {
+      if (!suppressClick || !event.detail) return;
+      suppressClick = false;
+      event.stopPropagation();
+      event.preventDefault();
     }
     function onWheel(event) {
       if (!event.ctrlKey && !event.metaKey) return;
@@ -674,10 +758,27 @@
 
     root.addEventListener("click", onClick);
     canvas.addEventListener("pointerdown", pointerDown);
-    canvas.addEventListener("pointermove", pointerMove);
-    canvas.addEventListener("lostpointercapture", pointerEnd);
+    window.addEventListener("pointermove", pointerMove);
+    window.addEventListener("pointerup", pointerEnd);
+    window.addEventListener("pointercancel", pointerEnd);
+    canvas.addEventListener("lostpointercapture", lostPointerCapture);
+    canvas.addEventListener("click", blockDragClick, true);
     canvas.addEventListener("wheel", onWheel, { passive: false });
-    const resize = new ResizeObserver(() => { if (camera.fit) fitScene(camera.fit === "initial"); });
+    let width = canvas.clientWidth, height = canvas.clientHeight;
+    const resize = new ResizeObserver(() => {
+      const nextWidth = canvas.clientWidth, nextHeight = canvas.clientHeight;
+      if (!nextWidth || !nextHeight) return;
+      if (camera.fit) fitScene(camera.fit === "initial");
+      else if (width && height) {
+        const dx = (nextWidth - width) / 2, dy = (nextHeight - height) / 2;
+        camera.x += dx;
+        camera.y += dy;
+        if (drag) { drag.x += dx; drag.y += dy; }
+        drawCamera();
+      }
+      width = nextWidth;
+      height = nextHeight;
+    });
     resize.observe(canvas);
     cleanups.push(() => {
       snapshotRequest?.controller.abort();
@@ -685,8 +786,11 @@
       resize.disconnect();
       root.removeEventListener("click", onClick);
       canvas.removeEventListener("pointerdown", pointerDown);
-      canvas.removeEventListener("pointermove", pointerMove);
-      canvas.removeEventListener("lostpointercapture", pointerEnd);
+      window.removeEventListener("pointermove", pointerMove);
+      window.removeEventListener("pointerup", pointerEnd);
+      window.removeEventListener("pointercancel", pointerEnd);
+      canvas.removeEventListener("lostpointercapture", lostPointerCapture);
+      canvas.removeEventListener("click", blockDragClick, true);
       canvas.removeEventListener("wheel", onWheel);
     });
     update();
