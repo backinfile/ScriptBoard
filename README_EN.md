@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.14.2 adds sidebar sign-out, simplifies MCP setup, and applies Go security patches. See the [release notes (Chinese)](./docs/RELEASE_NOTES.md).
+v2.16.2 adds fullscreen and panning to the Kubernetes topology, refreshes MySQL database choices when editing backup plans, and fixes operation history details. See the [release notes (Chinese)](./docs/RELEASE_NOTES.md).
 
 [简体中文](./README.md) | English
 

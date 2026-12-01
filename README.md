@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.14.2 在侧栏加入退出登录，简化 MCP 接入并更新 Go 安全补丁。详见[发布说明](./docs/RELEASE_NOTES.md)。
+v2.16.2 为 Kubernetes 资源拓扑加入全屏和拖动，并修复 MySQL 备份计划的数据库刷新及操作历史详情。详见[发布说明](./docs/RELEASE_NOTES.md)。
 
 简体中文 | [English](./README_EN.md)
 
