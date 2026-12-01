@@ -1,18 +1,22 @@
 package web_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"scriptboard/internal/mysqlmanager"
 	app "scriptboard/internal/web"
 
 	_ "modernc.org/sqlite"
@@ -378,9 +382,87 @@ func TestBackupRecordsFilterAndOpenConfirmationDrawers(t *testing.T) {
 	}
 }
 
+type backupPlanDatabaseBackend struct {
+	offlineMySQLBackend
+	listCalls atomic.Int32
+	offline   atomic.Bool
+}
+
+func (backend *backupPlanDatabaseBackend) Status(ctx context.Context, instance mysqlmanager.Instance) (mysqlmanager.Status, error) {
+	if backend.offline.Load() {
+		return backend.offlineMySQLBackend.Status(ctx, instance)
+	}
+	return mysqlmanager.Status{}, nil
+}
+
+func (backend *backupPlanDatabaseBackend) Databases(context.Context, mysqlmanager.Instance) ([]mysqlmanager.Database, error) {
+	name := "reporting"
+	if backend.listCalls.Add(1) == 1 {
+		name = "outdated"
+	}
+	return []mysqlmanager.Database{{Name: "inventory"}, {Name: name}}, nil
+}
+
+func TestMySQLOperationHistoryOpensDetails(t *testing.T) {
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	backend := &offlineMySQLBackend{}
+	client, serverURL := authenticatedClientWithConfig(t, app.Config{StateRoot: stateRoot, MySQLBackend: backend})
+	database, err := sql.Open("sqlite", filepath.Join(stateRoot, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.Exec(`INSERT INTO mysql_instances (id,name,host,port,username,tls_mode,created_at,updated_at)
+		VALUES ('history-mysql','History','127.0.0.1',1,'fixture','disabled',1,1),
+		       ('other-mysql','Other','127.0.0.1',1,'fixture','disabled',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Exec(`INSERT INTO mysql_operations (id,kind,instance_id,database_name,phase,bytes_total,bytes_completed,error,created_at,updated_at)
+		VALUES ('history-completed','backup','history-mysql','inventory','completed',967878,967878,'',1,2),
+		       ('history-failed','backup','history-mysql','reporting','failed',0,0,'backup fixture failure',3,4)`); err != nil {
+		t.Fatal(err)
+	}
+
+	const historyPath = "/resources/databases?instance=history-mysql&tab=operations"
+	history := string(getBody(t, client, serverURL+historyPath, http.StatusOK))
+	for _, fixture := range []struct{ id, database, status, extra string }{
+		{"history-completed", "inventory", "Completed", "967878 / 967878"},
+		{"history-failed", "reporting", "Failed", "backup fixture failure"},
+	} {
+		linkPattern := regexp.MustCompile(`href="([^"]+)" data-mysql-operation-link="` + fixture.id + `"`)
+		link := linkPattern.FindStringSubmatch(history)
+		if len(link) != 2 {
+			t.Fatalf("missing history link for %s", fixture.database)
+		}
+		details := string(getBody(t, client, serverURL+html.UnescapeString(link[1]), http.StatusOK))
+		_, drawer, found := strings.Cut(details, `open data-mysql-operation-details`)
+		if !found {
+			t.Fatalf("history entry for %s did not open an HTML details drawer", fixture.database)
+		}
+		drawer, _, _ = strings.Cut(drawer, "</details>")
+		for _, expected := range []string{fixture.database, fixture.status, fixture.extra} {
+			if !strings.Contains(drawer, expected) {
+				t.Fatalf("history entry for %s did not open HTML details containing %q", fixture.database, expected)
+			}
+		}
+	}
+	getBody(t, client, serverURL+historyPath+"&operation=missing", http.StatusNotFound)
+	getBody(t, client, serverURL+"/resources/databases?instance=other-mysql&tab=operations&operation=history-completed", http.StatusNotFound)
+	if backend.calls != 0 {
+		t.Fatalf("history contacted MySQL %d times", backend.calls)
+	}
+
+	statusData := getBody(t, client, serverURL+"/resources/databases/operations/history-completed/status", http.StatusOK)
+	var operation mysqlmanager.Operation
+	if err := json.Unmarshal(statusData, &operation); err != nil || operation.Phase != "completed" {
+		t.Fatalf("status API phase=%q, err=%v", operation.Phase, err)
+	}
+}
+
 func TestBackupPlanCanBeEditedInDrawerAndRequiresTypedDeleteConfirmation(t *testing.T) {
 	stateRoot := filepath.Join(t.TempDir(), "state")
-	client, serverURL := authenticatedClientWithConfig(t, app.Config{StateRoot: stateRoot})
+	backend := &backupPlanDatabaseBackend{}
+	client, serverURL := authenticatedClientWithConfig(t, app.Config{StateRoot: stateRoot, MySQLBackend: backend})
 	page := getBody(t, client, serverURL+"/resources/databases", http.StatusOK)
 	response, err := client.PostForm(serverURL+"/resources/databases/instances", url.Values{
 		"csrf_token": {formToken(t, page)}, "name": {"Plan fixture"}, "host": {"127.0.0.1"}, "port": {"1"},
@@ -409,12 +491,25 @@ func TestBackupPlanCanBeEditedInDrawerAndRequiresTypedDeleteConfirmation(t *test
 	}
 
 	page = getBody(t, client, serverURL+"/resources/databases?instance="+instanceID+"&tab=plans", http.StatusOK)
+	editLink := regexp.MustCompile(`href="([^"]+)" data-mysql-plan-edit-link`).FindStringSubmatch(string(page))
+	if len(editLink) != 2 {
+		t.Fatal("missing backup plan edit link")
+	}
+	editURL := serverURL + html.UnescapeString(editLink[1])
+	editPage := string(getBody(t, client, editURL, http.StatusOK))
+	if !strings.Contains(editPage, `name="databases" value="outdated"`) {
+		t.Fatal("opening the edit drawer did not load the instance's current databases")
+	}
+	editPage = string(getBody(t, client, editURL, http.StatusOK))
+	if !strings.Contains(editPage, `name="databases" value="reporting"`) || strings.Contains(editPage, `name="databases" value="outdated"`) {
+		t.Fatal("reopening the edit drawer did not refresh the database choices")
+	}
 	for _, expected := range []string{
-		`action="/resources/databases/plans/plan-edit-fixture"`, `value="Nightly"`, `value="0 2 * * *"`,
+		`open data-mysql-plan-edit-drawer`, `action="/resources/databases/plans/plan-edit-fixture"`, `value="Nightly"`, `value="0 2 * * *"`,
 		`value="inventory" checked`, `data-mysql-plan-delete-trigger`, `data-mysql-plan-delete-drawer`, `data-mysql-plan-delete-form`,
 	} {
-		if !strings.Contains(string(page), expected) {
-			t.Fatalf("plan drawer missing %q: %s", expected, page)
+		if !strings.Contains(editPage, expected) {
+			t.Fatalf("plan drawer missing %q", expected)
 		}
 	}
 	for i := 0; i < 27; i++ {
@@ -440,7 +535,7 @@ func TestBackupPlanCanBeEditedInDrawerAndRequiresTypedDeleteConfirmation(t *test
 
 	response, err = client.PostForm(serverURL+"/resources/databases/plans/plan-edit-fixture", url.Values{
 		"csrf_token": {formToken(t, page)}, "name": {"Weeknight"}, "expression": {"30 1 * * 1-5"},
-		"retention_count": {"14"}, "databases": {"inventory"},
+		"retention_count": {"14"}, "databases": {"inventory", "reporting"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -449,10 +544,10 @@ func TestBackupPlanCanBeEditedInDrawerAndRequiresTypedDeleteConfirmation(t *test
 	if response.StatusCode != http.StatusSeeOther || !strings.Contains(response.Header.Get("Location"), "tab=plans") {
 		t.Fatalf("update plan status=%d location=%q", response.StatusCode, response.Header.Get("Location"))
 	}
-	var name, expression string
+	var name, expression, databases string
 	var retention int
-	if err := database.QueryRow("SELECT name,expression,retention_count FROM mysql_backup_plans WHERE id='plan-edit-fixture'").Scan(&name, &expression, &retention); err != nil || name != "Weeknight" || expression != "30 1 * * 1-5" || retention != 14 {
-		t.Fatalf("updated plan = %q %q %d, err=%v", name, expression, retention, err)
+	if err := database.QueryRow("SELECT name,expression,retention_count,databases_json FROM mysql_backup_plans WHERE id='plan-edit-fixture'").Scan(&name, &expression, &retention, &databases); err != nil || name != "Weeknight" || expression != "30 1 * * 1-5" || retention != 14 || databases != `["inventory","reporting"]` {
+		t.Fatalf("updated plan = %q %q %d %s, err=%v", name, expression, retention, databases, err)
 	}
 	response, err = client.PostForm(serverURL+"/resources/databases/plans/plan-edit-fixture/delete", url.Values{
 		"csrf_token": {formToken(t, page)}, "confirmation": {"wrong"},
@@ -463,5 +558,13 @@ func TestBackupPlanCanBeEditedInDrawerAndRequiresTypedDeleteConfirmation(t *test
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unconfirmed delete status=%d", response.StatusCode)
+	}
+
+	backend.offline.Store(true)
+	editPage = string(getBody(t, client, editURL, http.StatusOK))
+	for _, expected := range []string{`offline fixture`, `value="inventory" checked`, `value="reporting" checked`} {
+		if !strings.Contains(editPage, expected) {
+			t.Fatalf("offline plan drawer missing %q", expected)
+		}
 	}
 }

@@ -31,8 +31,10 @@ type mysqlDatabasesPageData struct {
 	BackupDatabase                                string
 	Plans                                         []mysqlmanager.Plan
 	PlanDetails                                   *mysqlPlanDetails
+	EditPlan                                      *mysqlmanager.Plan
 	LoadPlanDatabases                             bool
 	Operations                                    []mysqlmanager.Operation
+	OperationDetails                              *mysqlmanager.Operation
 	Tools                                         mysqlmanager.ToolSettings
 	LoadError                                     string
 	ActiveTab                                     string
@@ -149,16 +151,27 @@ func (a *App) mysqlDatabasesPage(response http.ResponseWriter, request *http.Req
 			return
 		}
 		data.SelectedMySQL = data.Selected
+		editPlanID := ""
+		if data.ActiveTab == "plans" {
+			editPlanID = request.URL.Query().Get("edit_plan")
+		}
 		allPlans, _ := a.mysql.Plans(request.Context())
 		for _, plan := range allPlans {
 			if plan.InstanceID == selectedID {
 				data.Plans = append(data.Plans, plan)
+				if editPlanID != "" && plan.ID == editPlanID {
+					data.EditPlan = &plan
+				}
 			}
 		}
+		if editPlanID != "" && data.EditPlan == nil {
+			http.Error(response, "MySQL backup plan not found", http.StatusNotFound)
+			return
+		}
 		data.PlanCount = len(data.Plans)
-		data.LoadPlanDatabases = data.ActiveTab == "plans" && request.URL.Query().Get("load_databases") == "1"
-		// 本地备份和历史按需读取，只有远端数据页或显式加载数据库时建立连接。
-		if data.ActiveTab == "overview" || data.ActiveTab == "databases" || data.ActiveTab == "objects" || data.ActiveTab == "sql" || data.LoadPlanDatabases {
+		data.LoadPlanDatabases = data.ActiveTab == "plans" && data.EditPlan == nil && request.URL.Query().Get("load_databases") == "1"
+		// 打开备份计划编辑抽屉时查询实时数据库，浏览本地记录时保持按需连接。
+		if data.ActiveTab == "overview" || data.ActiveTab == "databases" || data.ActiveTab == "objects" || data.ActiveTab == "sql" || data.LoadPlanDatabases || data.EditPlan != nil {
 			probeContext, cancel := context.WithTimeout(request.Context(), 5*time.Second)
 			status, statusErr := a.mysql.Status(probeContext, selectedID)
 			if statusErr != nil {
@@ -250,10 +263,22 @@ func (a *App) mysqlDatabasesPage(response http.ResponseWriter, request *http.Req
 			if data.Pagination.Page != operationPage {
 				data.Operations, _, _ = a.mysql.OperationsPage(request.Context(), selectedID, mysqlPageSize, (data.Pagination.Page-1)*mysqlPageSize)
 			}
+			// 历史记录使用 HTML 详情，状态接口继续为调用方提供 JSON。
+			if operationID := request.URL.Query().Get("operation"); operationID != "" {
+				operation, err := a.mysql.Operation(request.Context(), operationID)
+				if err != nil || operation.InstanceID != selectedID {
+					http.Error(response, "MySQL operation not found", http.StatusNotFound)
+					return
+				}
+				data.OperationDetails = &operation
+			}
 		}
 	}
 	if !a.loadMySQLPlanDetails(response, request, &data) {
 		return
+	}
+	if data.EditPlan != nil || data.OperationDetails != nil {
+		response.Header().Set("Cache-Control", "no-store")
 	}
 	response.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = mysqlDatabasesTemplate.Execute(response, data)

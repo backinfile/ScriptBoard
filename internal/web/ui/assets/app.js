@@ -6759,15 +6759,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
   function initMySQLDrawers(cleanups) {
     const root = document.querySelector("[data-database-workspace]");
     if (!root) return;
-    root.querySelectorAll("[data-mysql-plan-delete-trigger]").forEach(trigger => {
-      const editDrawer = trigger.closest(".record-actions__group")?.querySelector("details.mysql-drawer");
-      const footer = editDrawer?.querySelector(".mysql-plan-form > footer");
-      if (footer) {
-        trigger.classList.remove("button--quiet", "button--compact");
-        trigger.classList.add("button--danger");
-        footer.prepend(trigger);
-      }
-    });
     root.querySelectorAll('form[method="post"]:not([data-connection-test]):not([data-mysql-sql-form])').forEach(form => {
       form.dataset.async = "";
       form.dataset.asyncRefresh = "[data-mysql-instances-region]";
@@ -6844,6 +6835,8 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     const clearDrawer = root.querySelector("[data-mysql-clear-drawer]");
     const backupRestoreDrawer = root.querySelector("[data-mysql-backup-restore-drawer]");
     const backupDeleteDrawer = root.querySelector("[data-mysql-backup-delete-drawer]");
+    const drawerBackLink = root.querySelector("details.mysql-drawer[open] [data-mysql-drawer-back]");
+    const linkedDrawer = drawerBackLink?.closest("details.mysql-drawer");
     const planDeleteDrawer = root.querySelector("[data-mysql-plan-delete-drawer]");
 	const querySettingsDrawer = root.querySelector("[data-mysql-query-settings-drawer]");
 	const queryTimeout = querySettingsDrawer?.querySelector("[data-mysql-query-timeout]");
@@ -6884,8 +6877,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       else if (restoreFocus) drawer.querySelector(":scope > summary")?.focus();
       returnFocus.delete(drawer);
     };
-    const onToggle = event => {
-      const drawer = event.currentTarget;
+    const syncDrawer = drawer => {
       const summary = drawer.querySelector(":scope > summary");
       summary?.setAttribute("aria-expanded", String(drawer.open));
       if (!drawer.open) {
@@ -6905,6 +6897,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       document.body.style.overflow = "hidden";
       window.setTimeout(() => drawer.querySelector(".mysql-drawer-sheet")?.focus(), 180);
     };
+    const onToggle = event => syncDrawer(event.currentTarget);
     const onClick = event => {
 	  const querySettingsApply = event.target.closest("[data-mysql-query-settings-apply]");
 	  if (querySettingsApply && querySettingsDrawer) {
@@ -6959,9 +6952,9 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       const planDeleteTrigger = event.target.closest("[data-mysql-plan-delete-trigger]");
       if (planDeleteTrigger && planDeleteDrawer) {
         event.preventDefault();
-        const editDrawerSummary = planDeleteTrigger.closest("details.mysql-drawer")?.querySelector(":scope > summary");
-        returnFocus.set(planDeleteDrawer, editDrawerSummary || planDeleteTrigger);
         const planID = planDeleteTrigger.dataset.planId || "";
+        const editLink = root.querySelector(`[data-mysql-plan-edit-link][data-plan-id="${CSS.escape(planID)}"]`);
+        if (editLink) returnFocus.set(planDeleteDrawer, editLink);
         const planName = planDeleteTrigger.dataset.planName || "";
         const form = planDeleteDrawer.querySelector("[data-mysql-plan-delete-form]");
         const target = planDeleteDrawer.querySelector("[data-mysql-plan-delete-name]");
@@ -7016,7 +7009,8 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       if (!active?.open) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        close(active);
+        if (active === linkedDrawer) drawerBackLink.click();
+        else close(active);
         return;
       }
       if (event.key !== "Tab") return;
@@ -7034,6 +7028,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       drawer.querySelector(":scope > summary")?.setAttribute("aria-expanded", String(drawer.open));
       drawer.addEventListener("toggle", onToggle);
     });
+    if (linkedDrawer) syncDrawer(linkedDrawer);
     const onSubmit = event => {
       const form = event.target.closest("[data-mysql-batch-backup-form]");
       if (!form || form.querySelector('input[name="databases"]:checked')) return;

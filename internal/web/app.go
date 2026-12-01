@@ -193,6 +193,27 @@ func webTemplateFunctions() template.FuncMap {
 			}
 			return value.UTC().Format(time.RFC3339)
 		},
+		"mysqlOperationPhase": func(locale webLocale, phase string) string {
+			key := "mysql.operation_phase." + phase
+			if label := webText(locale, key); label != key {
+				return label
+			}
+			return phase
+		},
+		"mysqlOperationKind": func(locale webLocale, kind string) string {
+			switch kind {
+			case "backup":
+				return webText(locale, "mysql.backup")
+			case "restore":
+				return webText(locale, "mysql.restore")
+			case "drop_database":
+				return webText(locale, "mysql.drop")
+			case "backup_and_clear_database":
+				return webText(locale, "mysql.backup_and_clear")
+			default:
+				return kind
+			}
+		},
 		"mysqlOperationCancelable": func(phase string) bool { return !mysqlOperationTerminal(phase) },
 		"humanBytes":               humanBytes,
 		"divBytesMB":               func(value int64) int64 { return value / (1 << 20) },
