@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1002,10 +1003,15 @@ func TestWebsiteMonitoringLocalizesEnglishAndShowsCheckedZeroLatency(t *testing.
 }
 
 func TestWebsiteMonitoringDataReturnsCompletePollingAndDetailSnapshots(t *testing.T) {
+	// Freeze the fixture after the first retry so the HTML and JSON reads compare
+	// the same snapshot even when CI schedules another goroutine between them.
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, time.July, 29, 12, 10, 0, 0, time.UTC).UnixNano())
 	root := t.TempDir()
 	client, serverURL := authenticatedClientWithConfig(t, app.Config{
 		StateRoot: filepath.Join(root, "state"),
 		WebsiteMonitorOptions: websitemonitor.Options{
+			Now: func() time.Time { return time.Unix(0, clock.Load()).UTC() },
 			Probe: websiteProbeFunc(func(context.Context, websitemonitor.Config) websitemonitor.Evidence {
 				return websitemonitor.Evidence{
 					ErrorCategory: "connect",
@@ -1073,6 +1079,9 @@ func TestWebsiteMonitoringDataReturnsCompletePollingAndDetailSnapshots(t *testin
 			len(listSnapshot.Alerts) == 1 &&
 			listSnapshot.Alerts[0].FailureCount >= 2 {
 			break
+		}
+		if len(listSnapshot.Monitors) == 1 && listSnapshot.Monitors[0].FailureCount == 1 {
+			clock.Store(listSnapshot.Monitors[0].NextCheckAt.UnixNano())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
