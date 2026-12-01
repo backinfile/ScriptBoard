@@ -918,7 +918,7 @@ async function assertWebsiteMonitoring(page, baseURL) {
   await refreshLink.click();
   assert.equal((await refreshResponse).status(), 200);
   await page.waitForFunction(() =>
-    document.querySelector("[data-website-monitoring]")?.dataset.monitorRevision !== "stale",
+    /^[a-f0-9]{64}$/.test(document.querySelector("[data-website-monitoring]")?.dataset.monitorRevision || ""),
   );
   assert.equal(
     await page.locator('[data-website-monitoring][data-manual-refresh-marker="preserved"]').count(),

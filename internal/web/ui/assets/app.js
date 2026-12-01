@@ -6147,7 +6147,8 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       const currentData=root.querySelector('[data-website-data]');
       if(!result.response.ok||!nextRoot||!nextData||!currentData)throw new Error(root.dataset.refreshFailed||'');
       currentData.replaceWith(document.importNode(nextData,true));
-      root.dataset.countsToken=nextRoot.dataset.countsToken||'';
+      // The root stays mounted, so carry forward the revision of the new list.
+      root.dataset.monitorRevision=nextRoot.dataset.monitorRevision||'';
       refreshStatus=root.querySelector('[data-website-refresh-status]');
       renderIcons(root);
       localizeTimes(root);
