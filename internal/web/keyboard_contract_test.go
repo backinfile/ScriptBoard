@@ -173,20 +173,20 @@ func TestMySQLInstanceCreationClosesItsDrawerAfterLocalRefresh(t *testing.T) {
 func TestMySQLPlanDeleteActionLivesInsideTheEditDrawer(t *testing.T) {
 	t.Parallel()
 
-	script, err := webFiles.ReadFile("ui/assets/app.js")
+	template, err := webFiles.ReadFile("ui/templates/mysql-databases.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := string(script)
-	for _, contract := range []string{
-		`root.querySelectorAll("[data-mysql-plan-delete-trigger]").forEach(trigger => {`,
-		`const footer = editDrawer?.querySelector(".mysql-plan-form > footer")`,
-		`trigger.classList.add("button--danger")`,
-		`footer.prepend(trigger)`,
-	} {
-		if !strings.Contains(source, contract) {
-			t.Fatalf("MySQL plan edit drawer does not own the delete action: missing %q", contract)
-		}
+	// The server renders the delete action in the plan edit drawer footer.
+	_, drawer, found := strings.Cut(string(template), "open data-mysql-plan-edit-drawer>")
+	if !found {
+		t.Fatal("MySQL plan edit drawer is missing")
+	}
+	drawer, _, _ = strings.Cut(drawer, "</details>")
+	_, footer, _ := strings.Cut(drawer, "<footer>")
+	footer, _, _ = strings.Cut(footer, "</footer>")
+	if !strings.Contains(footer, `<button class="button button--danger" type="button" data-mysql-plan-delete-trigger`) {
+		t.Fatal("MySQL plan edit drawer footer is missing the delete action")
 	}
 }
 
