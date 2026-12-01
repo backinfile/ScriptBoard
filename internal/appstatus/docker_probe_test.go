@@ -2,9 +2,13 @@ package appstatus
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +42,70 @@ func TestDockerSnapshotAllowsSlowLocalEngineResponse(t *testing.T) {
 	if !available || len(containers) != 0 {
 		t.Fatalf("Snapshot() = available %v, containers %#v", available, containers)
 	}
+}
+
+func TestDockerSnapshotsKeepTheirOwnCadence(t *testing.T) {
+	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	var lists, stats, oneShots atomic.Int32
+	summaries := make([]containertypes.Summary, 20)
+	for index := range summaries {
+		summaries[index] = containertypes.Summary{
+			ID: fmt.Sprint(index), Names: []string{fmt.Sprintf("/test-%d", index)}, State: "running",
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			lists.Add(1)
+			_ = json.NewEncoder(w).Encode(summaries)
+		case strings.HasSuffix(r.URL.Path, "/stats"):
+			stats.Add(1)
+			round := uint64(lists.Load())
+			counters := round
+			if round >= 3 {
+				counters -= 2 // The daemon counters reset midway through the minute.
+			}
+			sample := containertypes.StatsResponse{
+				Read: start.Add(time.Duration(round-1) * dockerSnapshotInterval),
+				CPUStats: containertypes.CPUStats{
+					CPUUsage:    containertypes.CPUUsage{TotalUsage: counters * 100},
+					SystemUsage: counters * 1000,
+				},
+			}
+			if r.URL.Query().Get("one-shot") == "true" {
+				oneShots.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(sample)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	api, err := client.New(client.WithHost(server.URL), client.WithHTTPClient(server.Client()), client.WithVersion("1.48"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &SystemProbe{logicalCores: 4, docker: &dockerCollector{client: api, previous: make(map[string]dockerBlockSample)}}
+	t.Cleanup(func() { _ = probe.Close() })
+	for tick := range 12 {
+		sample := probe.snapshotDocker(t.Context(), start.Add(time.Duration(tick)*5*time.Second))
+		if sample.err != nil || len(sample.containers) != len(summaries) {
+			t.Fatalf("tick %d: containers=%d error=%v", tick, len(sample.containers), sample.err)
+		}
+		wantAt := start.Add(time.Duration(tick/3) * dockerSnapshotInterval)
+		wantCPU := 10.0
+		if tick/3 == 2 {
+			wantCPU = 0
+		}
+		if !sample.collectedAt.Equal(wantAt) || sample.containers[0].CPUPercent != wantCPU {
+			t.Fatalf("tick %d: sample time %v, CPU %v", tick, sample.collectedAt, sample.containers[0].CPUPercent)
+		}
+	}
+	if lists.Load() != 4 || stats.Load() != 80 || oneShots.Load() != 60 {
+		t.Fatalf("Docker API: %d lists, %d stats, %d one-shot stats", lists.Load(), stats.Load(), oneShots.Load())
+	}
+	t.Logf("one minute: %d lists + %d stats, including %d one-shot stats", lists.Load(), stats.Load(), oneShots.Load())
 }
 
 func TestDeriveDockerContainerNormalizesWholeHostCPUAndBlockRates(t *testing.T) {

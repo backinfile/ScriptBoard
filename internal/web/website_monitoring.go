@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -83,6 +84,7 @@ type websiteMonitorListView struct {
 	Reorder    bool
 	CanManage  bool
 	DataURL    string
+	Revision   string
 	RefreshURL string
 }
 
@@ -192,16 +194,12 @@ func (a *App) websiteMonitorList(response http.ResponseWriter, request *http.Req
 		http.Error(response, webText(locale, "website.error.invalid_scope_filter"), http.StatusBadRequest)
 		return
 	}
-	monitors, err := a.websiteMonitorsForPage(request.Context(), state, scope)
-	if err != nil {
-		http.Error(response, webText(locale, "website.error.read_monitors")+": "+err.Error(), http.StatusInternalServerError)
-		return
-	}
 	all, err := a.websiteMonitor.List(request.Context(), websitemonitor.Filter{})
 	if err != nil {
 		http.Error(response, webText(locale, "website.error.summarize_monitors")+": "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	monitors := websiteMonitorsForPage(all, state, scope)
 	current := request.Context().Value(sessionContextKey).(session)
 	view := websiteMonitorListView{
 		Locale: locale, State: state, Scope: scope, CSRFToken: current.csrfToken,
@@ -212,9 +210,15 @@ func (a *App) websiteMonitorList(response http.ResponseWriter, request *http.Req
 	view.Reorder = view.CanManage && request.URL.Query().Get("reorder") == "1"
 	query := request.URL.Query()
 	query.Del("reorder")
+	query.Set("summary", "1")
 	if encoded := query.Encode(); encoded != "" {
 		view.DataURL += "?" + encoded
 	}
+	revisions := make([]websitemonitor.MonitorRevision, 0, len(all))
+	for _, monitor := range all {
+		revisions = append(revisions, monitor.Revision())
+	}
+	view.Revision = a.websiteListRevision(revisions, state, scope)
 	snapshot := a.newWebsiteMonitorListDataView(request.Context(), monitors, all, locale)
 	view.Monitors = snapshot.Monitors
 	groups, err := a.loadRecordGroups()
@@ -241,10 +245,18 @@ func (a *App) websiteMonitorData(response http.ResponseWriter, request *http.Req
 			string(websitemonitor.ErrorInvalidInput), webText(locale, "website.error.invalid_filter"), "")
 		return
 	}
-	monitors, err := a.websiteMonitorsForPage(request.Context(), state, scope)
-	if err != nil {
-		writeWebsiteMonitorJSONError(response, http.StatusInternalServerError,
-			"read_failed", webText(locale, "website.error.read_monitors"), "")
+	if request.URL.Query().Get("summary") == "1" {
+		revisions, err := a.websiteMonitor.ListRevisions(request.Context())
+		if err != nil {
+			writeWebsiteMonitorJSONError(response, http.StatusInternalServerError,
+				"read_failed", webText(locale, "website.error.read_monitors"), "")
+			return
+		}
+		response.Header().Set("Cache-Control", "no-store")
+		response.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(response).Encode(struct {
+			Revision string `json:"revision"`
+		}{Revision: a.websiteListRevision(revisions, state, scope)})
 		return
 	}
 	all, err := a.websiteMonitor.List(request.Context(), websitemonitor.Filter{})
@@ -255,9 +267,24 @@ func (a *App) websiteMonitorData(response http.ResponseWriter, request *http.Req
 	}
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	monitors := websiteMonitorsForPage(all, state, scope)
 	_ = json.NewEncoder(response).Encode(
 		a.newWebsiteMonitorListDataView(request.Context(), monitors, all, locale),
 	)
+}
+
+func (a *App) websiteListRevision(all []websitemonitor.MonitorRevision, state websitemonitor.State, scope websitemonitor.Scope) string {
+	// A string revision avoids the precision loss of nanosecond timestamps
+	// decoded by the browser as JavaScript numbers.
+	digest := sha256.New()
+	fmt.Fprintln(digest, a.websiteMonitor.AvailabilityWindow().Unix())
+	for _, monitor := range all {
+		fmt.Fprintln(digest, monitor.ID, monitor.State)
+		if monitor.State == websitemonitor.StateDown || matchesWebsiteFilter(monitor.State, monitor.Scope, state, scope) {
+			fmt.Fprintln(digest, monitor.UpdatedAt, monitor.GroupID)
+		}
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil))
 }
 
 func (a *App) newWebsiteMonitorListDataView(
@@ -271,12 +298,21 @@ func (a *App) newWebsiteMonitorListDataView(
 		Total:    len(monitors),
 	}
 	fullIndex := make(map[string]int, len(all))
+	visible := make([]websitemonitor.Monitor, 0, len(monitors))
+	visible = append(visible, monitors...)
+	var downIDs []string
 	for index, monitor := range all {
 		fullIndex[monitor.ID] = index
+		if monitor.State == websitemonitor.StateDown {
+			visible = append(visible, monitor)
+			downIDs = append(downIDs, monitor.ID)
+		}
 	}
+	histories, _ := a.websiteMonitor.Availability24hBatch(ctx, visible)
+	incidents, _ := a.websiteMonitor.CurrentIncidentStarts(ctx, downIDs)
 	viewByID := make(map[string]websiteMonitorPageView, len(monitors))
 	for _, monitor := range monitors {
-		item := a.newWebsiteMonitorPageView(ctx, monitor, locale)
+		item := buildWebsiteMonitorPageView(monitor, locale, histories[monitor.ID])
 		if index, ok := fullIndex[monitor.ID]; ok {
 			item.CanMoveUp = index > 0
 			item.CanMoveDown = index < len(all)-1
@@ -285,12 +321,6 @@ func (a *App) newWebsiteMonitorListDataView(
 		viewByID[monitor.ID] = item
 	}
 	for index, monitor := range all {
-		item, ok := viewByID[monitor.ID]
-		if !ok {
-			item = a.newWebsiteMonitorPageView(ctx, monitor, locale)
-			item.CanMoveUp = index > 0
-			item.CanMoveDown = index < len(all)-1
-		}
 		switch monitor.State {
 		case websitemonitor.StateUp:
 			result.Counts.Up++
@@ -298,7 +328,13 @@ func (a *App) newWebsiteMonitorListDataView(
 			result.Counts.Verifying++
 		case websitemonitor.StateDown:
 			result.Counts.Down++
-			if incident, err := a.websiteMonitor.CurrentIncident(ctx, monitor.ID); err == nil && incident != nil {
+			item, ok := viewByID[monitor.ID]
+			if !ok {
+				item = buildWebsiteMonitorPageView(monitor, locale, histories[monitor.ID])
+				item.CanMoveUp = index > 0
+				item.CanMoveDown = index < len(all)-1
+			}
+			if incident, ok := incidents[monitor.ID]; ok {
 				item.IncidentStartedAt = incident.StartedAt
 				item.IncidentDuration = incident.Duration
 				item.IncidentDurationLabel = websiteElapsedLabel(locale, incident.Duration)
@@ -1002,25 +1038,28 @@ func validWebsiteStateFilter(value websitemonitor.State) bool {
 	}
 }
 
-func (a *App) websiteMonitorsForPage(
-	ctx context.Context,
+func websiteMonitorsForPage(
+	all []websitemonitor.Monitor,
 	state websitemonitor.State,
 	scope websitemonitor.Scope,
-) ([]websitemonitor.Monitor, error) {
-	if state != websitemonitor.StateVerifying {
-		return a.websiteMonitor.List(ctx, websitemonitor.Filter{State: state, Scope: scope})
+) []websitemonitor.Monitor {
+	if state == "" && scope == "" {
+		return all
 	}
-	candidates, err := a.websiteMonitor.List(ctx, websitemonitor.Filter{Scope: scope})
-	if err != nil {
-		return nil, err
-	}
-	filtered := make([]websitemonitor.Monitor, 0, len(candidates))
-	for _, monitor := range candidates {
-		if monitor.State == websitemonitor.StatePending || monitor.State == websitemonitor.StateVerifying {
+	filtered := make([]websitemonitor.Monitor, 0, len(all))
+	for _, monitor := range all {
+		if matchesWebsiteFilter(monitor.State, monitor.Config.Scope, state, scope) {
 			filtered = append(filtered, monitor)
 		}
 	}
-	return filtered, nil
+	return filtered
+}
+
+func matchesWebsiteFilter(currentState websitemonitor.State, currentScope websitemonitor.Scope,
+	state websitemonitor.State, scope websitemonitor.Scope,
+) bool {
+	return (scope == "" || scope == currentScope) &&
+		(state == "" || state == currentState || state == websitemonitor.StateVerifying && currentState == websitemonitor.StatePending)
 }
 
 func validWebsiteScopeFilter(value websitemonitor.Scope) bool {
@@ -1028,6 +1067,11 @@ func validWebsiteScopeFilter(value websitemonitor.Scope) bool {
 }
 
 func (a *App) newWebsiteMonitorPageView(ctx context.Context, monitor websitemonitor.Monitor, locale webLocale) websiteMonitorPageView {
+	history, _ := a.websiteMonitor.Availability24h(ctx, monitor.ID)
+	return buildWebsiteMonitorPageView(monitor, locale, history)
+}
+
+func buildWebsiteMonitorPageView(monitor websitemonitor.Monitor, locale webLocale, history []websitemonitor.AvailabilityBucket) websiteMonitorPageView {
 	view := websiteMonitorPageView{
 		ID: monitor.ID, GroupID: monitor.Config.GroupID, Name: monitor.Config.Name, URL: monitor.Config.URL,
 		Scope: monitor.Config.Scope, ScopeLabel: websiteScopeLabel(locale, monitor.Config.Scope),
@@ -1062,18 +1106,18 @@ func (a *App) newWebsiteMonitorPageView(ctx context.Context, monitor websitemoni
 	view.SecurityTone, view.SecurityTitle, view.SecurityDescription = websiteSecuritySummary(locale, monitor)
 	view.TLSAttention = !monitor.Latest.Certificate.NotAfter.IsZero() &&
 		monitor.Latest.Certificate.DaysRemaining <= 14
-	history, err := a.websiteMonitor.Availability24h(ctx, monitor.ID)
-	if err != nil || len(history) != 48 {
+	if len(history) != 48 {
 		history = make([]websitemonitor.AvailabilityBucket, 48)
 	}
 	view.Availability = make([]websiteMonitorAvailabilityBucketView, len(history))
 	for index := range history {
-		if history[index].State == "" {
-			history[index].State = websitemonitor.AvailabilityGap
+		bucket := history[index]
+		if bucket.State == "" {
+			bucket.State = websitemonitor.AvailabilityGap
 		}
 		view.Availability[index] = newWebsiteMonitorAvailabilityBucketView(
 			locale,
-			history[index],
+			bucket,
 			30*time.Minute,
 			monitor.Latest.CheckedAt,
 			monitor.State,

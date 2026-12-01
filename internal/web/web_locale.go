@@ -1068,6 +1068,7 @@ var webMessages = map[string]localizedMessage{
 	"kubernetes.observe_only":                       {"仅观察", "Observe only"},
 	"kubernetes.limited_operations":                 {"有限操作", "Limited operations"},
 	"kubernetes.last_snapshot":                      {"更新时间", "Updated"},
+	"kubernetes.snapshot_stale":                     {"数据已过期", "Data is stale"},
 	"kubernetes.metrics":                            {"指标", "Metrics"},
 	"kubernetes.available":                          {"可用", "Available"},
 	"kubernetes.unavailable":                        {"不可用", "Unavailable"},

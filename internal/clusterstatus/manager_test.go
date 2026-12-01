@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +91,78 @@ func testManager(t *testing.T, factory Factory) *Manager {
 	}
 	t.Cleanup(func() { manager.Close(); _ = db.Close() })
 	return manager
+}
+
+type waitingRefreshContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (ctx waitingRefreshContext) Done() <-chan struct{} {
+	select {
+	case ctx.waiting <- struct{}{}:
+	default:
+	}
+	return ctx.Context.Done()
+}
+
+type gatedSnapshotClient struct {
+	fakeClient
+	calls   atomic.Int32
+	started chan struct{}
+	release <-chan struct{}
+}
+
+func (client *gatedSnapshotClient) Snapshot(ctx context.Context) (Snapshot, error) {
+	if client.calls.Add(1) == 1 {
+		close(client.started)
+	}
+	select {
+	case <-client.release:
+		return client.fakeClient.Snapshot(ctx)
+	case <-ctx.Done():
+		return Snapshot{}, ctx.Err()
+	}
+}
+
+func TestConcurrentRefreshesShareOneSnapshot(t *testing.T) {
+	release := make(chan struct{})
+	fixture := &gatedSnapshotClient{
+		fakeClient: fakeClient{capabilities: Capabilities{Workloads: true}},
+		started:    make(chan struct{}), release: release,
+	}
+	manager := testManager(t, &fakeFactory{client: fixture})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	connection, err := manager.SaveConnection(ctx, Connection{Name: "shared", KubeconfigPath: "/cluster", Mode: ModeObserve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan error, 2)
+	go func() { results <- manager.Refresh(ctx, connection.ID) }()
+	select {
+	case <-fixture.started:
+	case <-ctx.Done():
+		t.Fatal("first refresh did not start")
+	}
+	waiting := make(chan struct{}, 1)
+	go func() {
+		results <- manager.Refresh(waitingRefreshContext{Context: ctx, waiting: waiting}, connection.ID)
+	}()
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("second refresh did not share the in-flight request")
+	}
+	close(release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fixture.calls.Load(); got != 1 {
+		t.Fatalf("concurrent refreshes collected %d snapshots, want 1", got)
+	}
 }
 
 func TestSaveConnectionTestsAndPersistsACluster(t *testing.T) {

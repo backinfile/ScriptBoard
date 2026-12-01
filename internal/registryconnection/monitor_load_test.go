@@ -21,18 +21,23 @@ func TestRegistryMonitorRefreshLoad(t *testing.T) {
 		repositoryCount int
 		tls             bool
 		skipTLSVerify   bool
+		harbor          bool
+		pingStatus      int
 	}{
 		{name: "1_repository", repositoryCount: 1},
 		{name: "8_repositories", repositoryCount: 8},
 		{name: "verified_TLS", repositoryCount: 1, tls: true},
 		{name: "skip_TLS_verification", repositoryCount: 1, tls: true, skipTLSVerify: true},
+		{name: "Harbor", repositoryCount: 1, harbor: true, pingStatus: http.StatusOK, tls: true, skipTLSVerify: true},
+		{name: "Harbor_ping_hidden", repositoryCount: 1, harbor: true, pingStatus: http.StatusNotFound},
+		{name: "ambiguous_probe", repositoryCount: 1, harbor: true, pingStatus: http.StatusForbidden},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
 			repositoryCount := scenario.repositoryCount
 			var requests, active, peak atomic.Int32
 			var retagged atomic.Bool
-			var harborRequests atomic.Int32
+			var pingRequests, harborRequests atomic.Int32
 			registry := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				switch {
@@ -64,10 +69,29 @@ func TestRegistryMonitorRefreshLoad(t *testing.T) {
 						created = "2026-02-01T00:00:00Z"
 					}
 					fmt.Fprintf(w, `{"created":%q}`, created)
-				default:
-					if strings.HasPrefix(r.URL.Path, "/api/v2.0/") {
-						harborRequests.Add(1)
+				case r.URL.Path == "/api/v2.0/ping":
+					pingRequests.Add(1)
+					switch scenario.pingStatus {
+					case http.StatusOK:
+						fmt.Fprint(w, "Pong")
+					case http.StatusForbidden:
+						w.WriteHeader(http.StatusForbidden)
+					default:
+						http.NotFound(w, r)
 					}
+				case strings.HasPrefix(r.URL.Path, "/api/v2.0/projects/"):
+					harborRequests.Add(1)
+					if scenario.harbor {
+						if strings.HasSuffix(r.URL.Path, "/artifacts/5.0") {
+							fmt.Fprint(w, `{"push_time":"2026-03-01T00:00:00Z"}`)
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						http.Error(w, `{"errors":[{"code":"NOT_FOUND"}]}`, http.StatusNotFound)
+						return
+					}
+					http.NotFound(w, r)
+				default:
 					http.NotFound(w, r)
 				}
 			}))
@@ -125,11 +149,26 @@ func TestRegistryMonitorRefreshLoad(t *testing.T) {
 				!moved[0].PushTimeAvailable || moved[0].PushedAt.Month() != time.February {
 				t.Fatalf("retagged image retained old metadata: %#v", moved[0])
 			}
-			if coldPeak > 2 || warmPeak > 2 || warmRequests > 13*repositoryCount || changedRequests > 13*repositoryCount+1 {
+			expectedWarm, expectedPings, expectedHarbor := 7*repositoryCount, 1, 1
+			if scenario.harbor {
+				expectedWarm, expectedHarbor = 13*repositoryCount, 18*repositoryCount
+				if scenario.pingStatus != http.StatusOK {
+					expectedPings = 3
+					expectedWarm++
+				}
+				if scenario.pingStatus == http.StatusNotFound {
+					expectedHarbor += expectedPings
+					expectedWarm++
+				}
+				if tag := moved[0].Tags[1]; tag.TimeSource != registrymonitor.ImageTimePushed || tag.PushedAt.Month() != time.March {
+					t.Fatalf("Harbor push time was lost: %#v", tag)
+				}
+			}
+			if coldPeak > 2 || warmPeak > 2 || warmRequests != expectedWarm || changedRequests != expectedWarm+1 {
 				t.Fatalf("refresh exceeded request budget: cold concurrency %d, unchanged concurrency %d, unchanged requests %d, retagged requests %d", coldPeak, warmPeak, warmRequests, changedRequests)
 			}
-			if count := harborRequests.Load(); count != int32(3*6*repositoryCount) {
-				t.Fatalf("received %d Harbor requests, want %d", count, 3*6*repositoryCount)
+			if pingRequests.Load() != int32(expectedPings) || harborRequests.Load() != int32(expectedHarbor) {
+				t.Fatalf("received %d pings and %d Harbor artifact requests; want %d and %d", pingRequests.Load(), harborRequests.Load(), expectedPings, expectedHarbor)
 			}
 		})
 	}

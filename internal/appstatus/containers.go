@@ -139,8 +139,12 @@ func (m *Monitor) ContainerView(ctx context.Context, query ContainerQuery) (Cont
 		}
 	}
 
+	collectedAt := raw.DockerCollectedAt
+	if collectedAt.IsZero() {
+		collectedAt = raw.CollectedAt
+	}
 	view := ContainerView{
-		CollectedAt: raw.CollectedAt, DockerAvailable: raw.DockerAvailable,
+		CollectedAt: collectedAt, DockerAvailable: raw.DockerAvailable,
 		Errors: cloneErrors(raw.Errors), Total: len(containers), Pinned: pinned,
 	}
 	for _, container := range containers {

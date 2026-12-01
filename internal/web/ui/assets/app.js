@@ -6024,29 +6024,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
         root.dataset.monitorLatency!==payload.LatencyLabel||
         root.dataset.monitorChecked!==String(payload.CheckedToken);
     }
-    const monitors=payload.monitors||payload.Monitors||[];
-    const counts=payload.counts||payload.Counts||{};
-    const alerts=payload.alerts||payload.Alerts||[];
-    const countsToken=[
-      counts.up??counts.Up??0,
-      counts.verifying??counts.Verifying??0,
-      counts.down??counts.Down??0,
-      counts.paused??counts.Paused??0,
-      payload.needsCare??payload.NeedsCare??0,
-      alerts.length
-    ].join(':');
-    if(root.dataset.countsToken&&root.dataset.countsToken!==countsToken)return true;
-    const rows=[...root.querySelectorAll('[data-monitor-id]')];
-    if(rows.length!==monitors.length)return true;
-    const current=new Map(rows.map(row=>[row.dataset.monitorId,row]));
-    return monitors.some(monitor=>{
-      const row=current.get(monitor.ID);
-      return !row||row.dataset.monitorState!==monitor.State||
-        row.dataset.monitorLatest!==monitor.LatestLabel||
-        row.dataset.monitorSummary!==monitor.LatestSummary||
-        row.dataset.monitorLatency!==monitor.LatencyLabel||
-        row.dataset.monitorChecked!==String(monitor.CheckedToken);
-    });
+    return root.dataset.monitorRevision!==payload.revision;
   }
 
   function initWebsiteMonitoring(root){
@@ -7919,7 +7897,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     setupMonitorRefresh(root, () => {
       if (root.getAttribute("aria-busy") === "true") return Promise.resolve();
       const destination = new URL(location.href);
-      destination.searchParams.set("refresh", "1");
+      destination.searchParams.set("refresh", "0");
       return replaceSnapshot(destination.toString(), { pushHistory: false });
     }, cleanups, () => { if (!operationPending) snapshotController?.abort(); });
     const openDrawer = () => {

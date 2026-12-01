@@ -45,13 +45,14 @@ type RawContainer struct {
 }
 
 type RawSnapshot struct {
-	CollectedAt      time.Time
-	LogicalCores     int
-	TotalMemoryBytes uint64
-	Processes        []RawProcess
-	Containers       []RawContainer
-	DockerAvailable  bool
-	Errors           map[string]string
+	CollectedAt       time.Time
+	DockerCollectedAt time.Time
+	LogicalCores      int
+	TotalMemoryBytes  uint64
+	Processes         []RawProcess
+	Containers        []RawContainer
+	DockerAvailable   bool
+	Errors            map[string]string
 }
 
 type Probe interface {
@@ -115,15 +116,16 @@ type Monitor struct {
 	probe   Probe
 	options Options
 
-	refreshMu       sync.Mutex
-	mu              sync.RWMutex
-	current         RawSnapshot
-	previous        map[processIdentity]RawProcess
-	apps            []Application
-	metricCleanupAt time.Time
-	cancel          context.CancelFunc
-	done            chan struct{}
-	close           sync.Once
+	refreshMu          sync.Mutex
+	mu                 sync.RWMutex
+	current            RawSnapshot
+	previous           map[processIdentity]RawProcess
+	apps               []Application
+	metricCleanupAt    time.Time
+	lastDockerMetricAt time.Time
+	cancel             context.CancelFunc
+	done               chan struct{}
+	close              sync.Once
 }
 
 func New(db *sql.DB, probe Probe, options Options) (*Monitor, error) {
@@ -167,8 +169,12 @@ func (m *Monitor) Refresh(ctx context.Context) error {
 	m.previous = previous
 	m.apps = apps
 	m.mu.Unlock()
-	if err := m.persistMetricSamples(ctx, raw.CollectedAt, apps); err != nil {
+	newDockerSample := raw.DockerCollectedAt.IsZero() || !raw.DockerCollectedAt.Equal(m.lastDockerMetricAt)
+	if err := m.persistMetricSamples(ctx, raw.CollectedAt, apps, newDockerSample); err != nil {
 		return err
+	}
+	if !raw.DockerCollectedAt.IsZero() {
+		m.lastDockerMetricAt = raw.DockerCollectedAt
 	}
 	if err := m.persistContainerVersions(ctx, raw.CollectedAt, apps, raw.Containers); err != nil {
 		return err

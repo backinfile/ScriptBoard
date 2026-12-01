@@ -250,6 +250,17 @@ func TestKubernetesLiveRefreshUpdatesWorkloadMembership(t *testing.T) {
 		CollectedAt: time.Now().UTC().Add(time.Minute),
 		Workloads:   []clusterstatus.Workload{{Key: "default/Deployment/new-api", Namespace: "default", Kind: "Deployment", Name: "new-api"}},
 	}
+	for range 3 {
+		response, err = client.Get(serverURL + location + "&refresh=0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cached, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if !bytes.Contains(cached, []byte("old-api")) || bytes.Contains(cached, []byte("new-api")) {
+			t.Fatal("automatic refresh bypassed the background snapshot")
+		}
+	}
 	response, err = client.Get(serverURL + location + "&refresh=1")
 	if err != nil {
 		t.Fatal(err)

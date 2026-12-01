@@ -24,6 +24,7 @@ type tagCacheKey struct {
 type tagMetadataCache struct {
 	mu      sync.Mutex
 	entries map[tagCacheKey]registryManifestMetadata
+	harbor  map[inspectionScope]harborCapability
 }
 
 func (cache *tagMetadataCache) get(key tagCacheKey) registryManifestMetadata {

@@ -20,7 +20,18 @@ type SystemProbe struct {
 	logicalCores int
 	docker       *dockerCollector
 	dockerError  error
+	dockerSample dockerSnapshot
 	mu           sync.Mutex
+}
+
+const dockerSnapshotInterval = 15 * time.Second
+
+type dockerSnapshot struct {
+	collectedAt time.Time
+	containers  []RawContainer
+	ids         []string
+	available   bool
+	err         error
 }
 
 func NewSystemProbe() *SystemProbe {
@@ -61,20 +72,31 @@ func (p *SystemProbe) Snapshot(ctx context.Context) RawSnapshot {
 	if p.dockerError != nil {
 		result.Errors["docker"] = secretredaction.String(p.dockerError.Error())
 	} else if p.docker != nil {
-		containers, containerIDs, available, dockerError := p.docker.Snapshot(ctx, p.logicalCores, result.CollectedAt)
-		result.Containers = containers
-		result.DockerAvailable = available
-		if dockerError != nil {
-			result.Errors["docker"] = secretredaction.String(dockerError.Error())
+		sample := p.snapshotDocker(ctx, result.CollectedAt)
+		result.Containers = sample.containers
+		result.DockerAvailable = sample.available
+		result.DockerCollectedAt = sample.collectedAt
+		if sample.err != nil {
+			result.Errors["docker"] = secretredaction.String(sample.err.Error())
 		}
-		if runtime.GOOS == "linux" && len(containerIDs) > 0 {
-			result.Processes = excludeContainerProcesses(result.Processes, containerIDs)
+		if runtime.GOOS == "linux" && len(sample.ids) > 0 {
+			result.Processes = excludeContainerProcesses(result.Processes, sample.ids)
 		}
 	}
 	if len(result.Errors) == 0 {
 		result.Errors = nil
 	}
 	return result
+}
+
+func (p *SystemProbe) snapshotDocker(ctx context.Context, now time.Time) dockerSnapshot {
+	// Process snapshots are collected every five seconds. Reuse the same Docker
+	// sample between container collections to avoid per-container stats bursts.
+	if p.dockerSample.collectedAt.IsZero() || now.Sub(p.dockerSample.collectedAt) >= dockerSnapshotInterval {
+		containers, ids, available, err := p.docker.Snapshot(ctx, p.logicalCores, now)
+		p.dockerSample = dockerSnapshot{collectedAt: now, containers: containers, ids: ids, available: available, err: err}
+	}
+	return p.dockerSample
 }
 
 func (p *SystemProbe) Close() error {
@@ -93,7 +115,13 @@ func (p *SystemProbe) OperateContainer(ctx context.Context, name string, action 
 	if p.docker == nil {
 		return errors.New("Docker Engine is unavailable")
 	}
-	return p.docker.OperateContainer(ctx, name, action)
+	if err := p.docker.OperateContainer(ctx, name, action); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.dockerSample = dockerSnapshot{}
+	p.mu.Unlock()
+	return nil
 }
 
 func excludeContainerProcesses(processes []RawProcess, containerIDs []string) []RawProcess {

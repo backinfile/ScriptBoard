@@ -52,6 +52,7 @@ type Query struct {
 type View struct {
 	Connection                   ConnectionStatus
 	CollectedAt                  time.Time
+	Stale                        bool
 	ServerVersion                string
 	Nodes                        []Node
 	Workloads                    []Workload

@@ -142,6 +142,20 @@ type Monitor struct {
 	generation   int64
 }
 
+type MonitorRevision struct {
+	ID, GroupID string
+	Scope       Scope
+	State       State
+	UpdatedAt   int64
+}
+
+func (monitor Monitor) Revision() MonitorRevision {
+	return MonitorRevision{
+		ID: monitor.ID, GroupID: monitor.Config.GroupID, Scope: monitor.Config.Scope,
+		State: monitor.State, UpdatedAt: monitor.UpdatedAt.UnixNano(),
+	}
+}
+
 type Incident struct {
 	ID          string
 	MonitorID   string

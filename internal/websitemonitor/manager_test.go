@@ -47,6 +47,46 @@ func TestCreateImmediatelyChecksHTTPMonitor(t *testing.T) {
 	}
 }
 
+func TestAvailabilityBatchKeepsHistoriesSeparateAcrossOneHundredSites(t *testing.T) {
+	now := time.Date(2026, time.August, 11, 8, 10, 0, 0, time.UTC)
+	manager := newTestManager(t, Options{Now: func() time.Time { return now }, Tick: time.Hour})
+	ctx := t.Context()
+	for index := range 100 {
+		id := fmt.Sprintf("monitor-%03d", index)
+		at := now.Add(-time.Minute).UnixNano()
+		if _, err := manager.db.ExecContext(ctx, `INSERT INTO website_monitors
+			(id, name, scope, kind, url, config_json, frequency_seconds, timeout_seconds, sort_order, state,
+			created_at, updated_at, last_checked_at)
+			VALUES (?, ?, 'local', 'http', 'http://localhost/', '{"scope":"local"}', 60, 10, ?, 'up', ?, ?, ?)`,
+			id, id, index, at, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.db.ExecContext(ctx, `INSERT INTO website_check_results (monitor_id, checked_at, success)
+			VALUES (?, ?, 1), (?, ?, ?)`, id, at, id, now.UnixNano(), index%2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revisions, err := manager.ListRevisions(ctx)
+	if err != nil || len(revisions) != 100 {
+		t.Fatalf("revisions: %d, %v", len(revisions), err)
+	}
+	monitors, err := manager.List(ctx, Filter{})
+	if err != nil || len(monitors) != len(revisions) {
+		t.Fatalf("monitors: %d, %v", len(monitors), err)
+	}
+	histories, err := manager.Availability24hBatch(ctx, monitors)
+	if err != nil || len(histories) != 100 {
+		t.Fatalf("histories: %d, %v", len(histories), err)
+	}
+	for index, monitor := range monitors {
+		history := histories[monitor.ID]
+		if monitor.Revision() != revisions[index] || len(history) != 48 ||
+			history[47].TotalChecks != 2 || history[47].FailedChecks != 1-index%2 || history[47].Provisional {
+			t.Fatalf("monitor %s: inconsistent revision or history", monitor.ID)
+		}
+	}
+}
+
 func TestTLSVerificationExceptionIsIssuedForOneHour(t *testing.T) {
 	now := time.Date(2026, time.August, 11, 8, 0, 0, 0, time.UTC)
 	manager := newTestManager(t, Options{

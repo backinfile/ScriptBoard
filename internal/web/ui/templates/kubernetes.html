@@ -109,6 +109,7 @@
         {{if .ServerVersion}}<code>{{.ServerVersion}}</code>{{end}}
         <span>{{if eq .Connection.Mode "limited"}}{{t .Locale "kubernetes.limited_operations"}}{{else}}{{t .Locale "kubernetes.observe_only"}}{{end}}</span>
         {{if not .CollectedAt.IsZero}}<span>{{t .Locale "kubernetes.last_snapshot"}} <time datetime="{{machineTime .CollectedAt}}" data-local-time data-monitor-refresh-time>{{localTime .Locale .CollectedAt}}</time></span>{{end}}
+        {{if .Stale}}<span>{{t .Locale "kubernetes.snapshot_stale"}}</span>{{end}}
       </div>
   <section class="kubernetes-cluster-switch" aria-label="{{t .Locale "kubernetes.select_cluster"}}">
     <form method="get" action="/monitor/kubernetes">

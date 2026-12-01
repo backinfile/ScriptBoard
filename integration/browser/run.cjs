@@ -910,7 +910,7 @@ async function assertWebsiteMonitoring(page, baseURL) {
   await page.evaluate(() => {
     const root = document.querySelector("[data-website-monitoring]");
     root.dataset.manualRefreshMarker = "preserved";
-    root.dataset.countsToken = "stale";
+    root.dataset.monitorRevision = "stale";
   });
   const refreshResponse = page.waitForResponse(response =>
     new URL(response.url()).pathname === "/monitor/websites/data",
@@ -918,7 +918,7 @@ async function assertWebsiteMonitoring(page, baseURL) {
   await refreshLink.click();
   assert.equal((await refreshResponse).status(), 200);
   await page.waitForFunction(() =>
-    document.querySelector("[data-website-monitoring]")?.dataset.countsToken !== "stale",
+    document.querySelector("[data-website-monitoring]")?.dataset.monitorRevision !== "stale",
   );
   assert.equal(
     await page.locator('[data-website-monitoring][data-manual-refresh-marker="preserved"]').count(),

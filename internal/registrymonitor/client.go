@@ -83,7 +83,7 @@ func New(client *http.Client) *Client {
 	}
 	return &Client{
 		client: client, inspectTimeout: defaultInspectTimeout,
-		tagCache: &tagMetadataCache{entries: make(map[tagCacheKey]registryManifestMetadata)},
+		tagCache: &tagMetadataCache{entries: make(map[tagCacheKey]registryManifestMetadata), harbor: make(map[inspectionScope]harborCapability)},
 	}
 }
 
@@ -182,6 +182,7 @@ func (client *Client) inspect(ctx context.Context, config Config, scope inspecti
 		}
 	}
 	results := make([]ImageResult, 0, len(images))
+	checkHarbor, harborChecked := true, false
 	for _, image := range images {
 		result := ImageResult{Image: image}
 		if isImageSelector(image) {
@@ -209,7 +210,11 @@ func (client *Client) inspect(ctx context.Context, config Config, scope inspecti
 		if earliestTag != "" {
 			selectedTags = append(selectedTags, earliestTag)
 		}
-		details := client.inspectTags(ctx, config, scope, image, selectedTags)
+		if !harborChecked && len(selectedTags) > 0 && strings.Contains(image, "/") && scope.revision != "" {
+			checkHarbor = client.harborTimeSupported(ctx, config, scope, image, selectedTags[0])
+			harborChecked = true
+		}
+		details := client.inspectTags(ctx, config, scope, image, selectedTags, checkHarbor)
 		result.Tags = details[:len(recentTags)]
 		if earliestTag != "" {
 			result.EarliestTag = &details[len(details)-1]
@@ -233,7 +238,7 @@ func (client *Client) inspect(ctx context.Context, config Config, scope inspecti
 	return results, nil
 }
 
-func (client *Client) inspectTags(ctx context.Context, config Config, scope inspectionScope, image string, tags []string) []TagResult {
+func (client *Client) inspectTags(ctx context.Context, config Config, scope inspectionScope, image string, tags []string, checkHarbor bool) []TagResult {
 	results := make([]TagResult, len(tags))
 	var wait sync.WaitGroup
 	// Limit the request burst when a refresh loads several versions of the same repository.
@@ -241,7 +246,7 @@ func (client *Client) inspectTags(ctx context.Context, config Config, scope insp
 	for worker := range workers {
 		wait.Go(func() {
 			for index := worker; index < len(tags); index += workers {
-				results[index] = client.inspectTag(ctx, config, tagCacheKey{scope: scope, image: image, tag: tags[index]})
+				results[index] = client.inspectTag(ctx, config, tagCacheKey{scope: scope, image: image, tag: tags[index]}, checkHarbor)
 			}
 		})
 	}
@@ -249,7 +254,7 @@ func (client *Client) inspectTags(ctx context.Context, config Config, scope insp
 	return results
 }
 
-func (client *Client) inspectTag(ctx context.Context, config Config, key tagCacheKey) TagResult {
+func (client *Client) inspectTag(ctx context.Context, config Config, key tagCacheKey, checkHarbor bool) TagResult {
 	result := TagResult{Tag: key.tag}
 	previous := client.tagCache.get(key)
 	metadata, _ := client.registryManifestMetadata(ctx, config, key.image, key.tag, 2, previous)
@@ -263,11 +268,14 @@ func (client *Client) inspectTag(ctx context.Context, config Config, key tagCach
 		}
 		result.CompressedSizeAvailable = true
 	}
-	if pushedAt, ok := client.harborPushTime(ctx, config, key.image, key.tag); ok {
-		result.PushedAt = pushedAt
-		result.PushTimeAvailable = true
-		result.TimeSource = ImageTimePushed
-	} else {
+	if checkHarbor {
+		if pushedAt, ok := client.harborPushTime(ctx, config, key.image, key.tag); ok {
+			result.PushedAt = pushedAt
+			result.PushTimeAvailable = true
+			result.TimeSource = ImageTimePushed
+		}
+	}
+	if !result.PushTimeAvailable {
 		if metadata.createdAt.IsZero() {
 			metadata.createdAt, _ = client.registryImageCreatedTime(ctx, config, key.image, metadata.ConfigDigest)
 		}
@@ -614,19 +622,10 @@ func (client *Client) exchangeToken(ctx context.Context, challenge string, confi
 }
 
 func (client *Client) harborPushTime(ctx context.Context, config Config, image, tag string) (time.Time, bool) {
-	parts := strings.Split(image, "/")
-	if len(parts) < 2 {
+	if !strings.Contains(image, "/") {
 		return time.Time{}, false
 	}
-	endpoint := config.Endpoint + "/api/v2.0/projects/" + url.PathEscape(parts[0]) + "/repositories/" + url.PathEscape(strings.Join(parts[1:], "/")) + "/artifacts/" + url.PathEscape(tag)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return time.Time{}, false
-	}
-	if config.AuthMode == "basic" || config.Username != "" {
-		request.SetBasicAuth(config.Username, config.Password)
-	}
-	response, err := client.doRegistryRequest(request)
+	response, err := client.harborArtifactRequest(ctx, config, image, tag)
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -641,6 +640,19 @@ func (client *Client) harborPushTime(ctx context.Context, config Config, image, 
 		return time.Time{}, false
 	}
 	return document.PushTime, true
+}
+
+func (client *Client) harborArtifactRequest(ctx context.Context, config Config, image, tag string) (*http.Response, error) {
+	project, repository, _ := strings.Cut(image, "/")
+	endpoint := config.Endpoint + "/api/v2.0/projects/" + url.PathEscape(project) + "/repositories/" + url.PathEscape(repository) + "/artifacts/" + url.PathEscape(tag)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	if config.AuthMode == "basic" || config.Username != "" {
+		request.SetBasicAuth(config.Username, config.Password)
+	}
+	return client.doRegistryRequest(request)
 }
 
 type registryConfigMetadata struct {

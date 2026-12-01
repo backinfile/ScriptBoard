@@ -27,6 +27,12 @@ type connectionRuntime struct {
 	operationMu sync.Mutex
 	client      Client
 	current     Snapshot
+	refresh     *pendingRefresh
+}
+
+type pendingRefresh struct {
+	done chan struct{}
+	err  error
 }
 
 type Manager struct {
@@ -388,8 +394,33 @@ func (manager *Manager) discardClient(runtime *connectionRuntime, failed Client)
 
 func (manager *Manager) Refresh(ctx context.Context, id string) error {
 	runtime := manager.runtime(id)
+	manager.mu.Lock()
+	if pending := runtime.refresh; pending != nil {
+		manager.mu.Unlock()
+		select {
+		case <-pending.done:
+			return pending.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	pending := &pendingRefresh{done: make(chan struct{})}
+	runtime.refresh = pending
+	manager.mu.Unlock()
+
+	// Page refreshes and the background collector can wait for the same snapshot.
 	runtime.operationMu.Lock()
-	defer runtime.operationMu.Unlock()
+	err := manager.refreshLocked(ctx, id, runtime)
+	manager.mu.Lock()
+	pending.err = err
+	runtime.refresh = nil
+	close(pending.done)
+	manager.mu.Unlock()
+	runtime.operationMu.Unlock()
+	return err
+}
+
+func (manager *Manager) refreshLocked(ctx context.Context, id string, runtime *connectionRuntime) error {
 	client, err := manager.ensureClient(ctx, id, runtime)
 	if err != nil {
 		_, _ = manager.db.ExecContext(ctx, `UPDATE kubernetes_connection SET last_error=? WHERE id=?`, err.Error(), id)
@@ -475,6 +506,7 @@ func (manager *Manager) View(ctx context.Context, id string, query Query) (View,
 	snapshot := runtime.current
 	manager.mu.RUnlock()
 	view.CollectedAt, view.ServerVersion = snapshot.CollectedAt, snapshot.ServerVersion
+	view.Stale = !view.CollectedAt.IsZero() && manager.now().Sub(view.CollectedAt) > 3*manager.interval
 	view.Services = append([]ServiceExposure(nil), snapshot.Services...)
 	view.PodsReady, view.PodsTotal, view.Namespaces, view.MetricsAvailable, view.Errors = snapshot.PodsReady, snapshot.PodsTotal, snapshot.Namespaces, snapshot.MetricsAvailable, cloneStrings(snapshot.Errors)
 	topology := scopeTopology(snapshot, query)
@@ -746,17 +778,15 @@ func (manager *Manager) Operate(ctx context.Context, id string, operation Operat
 		return errors.New("unsupported Kubernetes operation")
 	}
 	runtime.operationMu.Lock()
+	defer runtime.operationMu.Unlock()
 	client, err := manager.ensureClient(ctx, id, runtime)
 	if err != nil {
-		runtime.operationMu.Unlock()
 		return err
 	}
 	if err := client.Operate(ctx, operation); err != nil {
-		runtime.operationMu.Unlock()
 		return err
 	}
-	runtime.operationMu.Unlock()
-	return manager.Refresh(ctx, id)
+	return manager.refreshLocked(ctx, id, runtime)
 }
 
 func (manager *Manager) persistSnapshot(ctx context.Context, id string, snapshot Snapshot) error {

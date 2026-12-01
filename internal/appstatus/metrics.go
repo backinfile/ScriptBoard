@@ -160,7 +160,7 @@ func (a historyPointAccumulator) point() HistoryPoint {
 	}
 }
 
-func (m *Monitor) persistMetricSamples(ctx context.Context, collectedAt time.Time, applications []Application) error {
+func (m *Monitor) persistMetricSamples(ctx context.Context, collectedAt time.Time, applications []Application, includeDocker bool) error {
 	if collectedAt.IsZero() || len(applications) == 0 {
 		return nil
 	}
@@ -186,7 +186,7 @@ func (m *Monitor) persistMetricSamples(ctx context.Context, collectedAt time.Tim
 			sample_count = application_metric_minutes.sample_count + 1`
 	bucketAt := collectedAt.UTC().Truncate(time.Minute).Unix()
 	for _, application := range applications {
-		if application.ID == "" {
+		if application.ID == "" || application.Kind == KindDocker && !includeDocker {
 			continue
 		}
 		if _, err := transaction.ExecContext(ctx, statement,

@@ -1099,6 +1099,19 @@ func TestWebsiteMonitoringDataReturnsCompletePollingAndDetailSnapshots(t *testin
 	if !bytes.Contains(listPage, []byte(`<code class="website-alert__url">http://127.0.0.1:1/</code>`)) {
 		t.Fatalf("attention row does not show the monitored URL: %s", listPage)
 	}
+	for range 2 {
+		response, err = client.Get(serverURL + "/monitor/websites/data?summary=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var summary map[string]string
+		err = json.NewDecoder(response.Body).Decode(&summary)
+		_ = response.Body.Close()
+		if err != nil || len(summary) != 1 || summary["revision"] == "" ||
+			!bytes.Contains(listPage, []byte(`data-monitor-revision="`+summary["revision"]+`"`)) {
+			t.Fatalf("website polling revision %v did not match the rendered snapshot: %v", summary, err)
+		}
+	}
 
 	response, err = client.Get(serverURL + location + "/data")
 	if err != nil {

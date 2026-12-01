@@ -401,17 +401,24 @@ func ValidateConfig(config Config) (Config, error) {
 	return normalizeConfig(config)
 }
 
+const monitorColumns = `id, config_json, group_id, state, failure_count, sort_order, generation,
+	next_check_at, last_success, last_status_code, last_latency_ms, last_checked_at, last_error_category,
+	last_summary, last_technical_error, last_certificate_json, created_at, updated_at, deleted_at`
+
+const monitorListOrder = ` ORDER BY CASE WHEN group_id IS NULL THEN 1 ELSE 0 END, group_id, sort_order, created_at`
+
 func (m *Manager) Get(ctx context.Context, id string) (Monitor, error) {
+	return m.scanMonitor(m.db.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM website_monitors WHERE id = ?`, id))
+}
+
+func (m *Manager) scanMonitor(row interface{ Scan(...any) error }) (Monitor, error) {
 	var value Monitor
 	var configJSON, certificateJSON string
 	var groupID sql.NullString
 	var lastSuccess bool
 	var lastLatencyMS, createdAt, updatedAt, checkedAt, nextCheckAt int64
 	var deletedAt sql.NullInt64
-	err := m.db.QueryRowContext(ctx, `SELECT id, config_json, group_id, state, failure_count, sort_order, generation,
-		next_check_at, last_success, last_status_code, last_latency_ms, last_checked_at, last_error_category,
-		last_summary, last_technical_error, last_certificate_json, created_at, updated_at, deleted_at
-		FROM website_monitors WHERE id = ?`, id).Scan(
+	err := row.Scan(
 		&value.ID, &configJSON, &groupID, &value.State, &value.FailureCount, &value.SortOrder, &value.generation,
 		&nextCheckAt, &lastSuccess, &value.Latest.StatusCode, &lastLatencyMS, &checkedAt, &value.Latest.ErrorCategory,
 		&value.Latest.Summary, &value.Latest.TechnicalError, &certificateJSON, &createdAt, &updatedAt, &deletedAt,
@@ -450,34 +457,42 @@ func (m *Manager) List(ctx context.Context, filter Filter) ([]Monitor, error) {
 	if filter.IncludeDeleted {
 		deletedClause = "deleted_at IS NOT NULL"
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT m.id FROM website_monitors m WHERE m.`+deletedClause+`
-		AND (? = '' OR m.state = ?) AND (? = '' OR m.scope = ?)
-		ORDER BY CASE WHEN m.group_id IS NULL THEN 1 ELSE 0 END, m.group_id, m.sort_order, m.created_at`,
+	// Load monitor rows in one query so large lists don't issue one SELECT per monitor.
+	rows, err := m.db.QueryContext(ctx, `SELECT `+monitorColumns+` FROM website_monitors WHERE `+deletedClause+`
+		AND (? = '' OR state = ?) AND (? = '' OR scope = ?)`+monitorListOrder,
 		filter.State, filter.State, filter.Scope, filter.Scope)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	result := []Monitor{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	result := make([]Monitor, 0, len(ids))
-	for _, id := range ids {
-		value, err := m.Get(ctx, id)
+		value, err := m.scanMonitor(rows)
 		if err != nil {
 			return nil, err
 		}
 		result = append(result, value)
 	}
-	return result, nil
+	return result, rows.Err()
+}
+
+// ListRevisions reads the columns needed by browser polling in one query.
+func (m *Manager) ListRevisions(ctx context.Context) ([]MonitorRevision, error) {
+	rows, err := m.db.QueryContext(ctx, `SELECT id, COALESCE(group_id, ''), scope, state, updated_at
+		FROM website_monitors WHERE deleted_at IS NULL`+monitorListOrder)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []MonitorRevision
+	for rows.Next() {
+		var revision MonitorRevision
+		if err := rows.Scan(&revision.ID, &revision.GroupID, &revision.Scope, &revision.State, &revision.UpdatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, revision)
+	}
+	return result, rows.Err()
 }
 
 func (m *Manager) Move(ctx context.Context, id string, direction int) error {
@@ -1009,50 +1024,72 @@ func (m *Manager) Availability24h(ctx context.Context, monitorID string) ([]Avai
 	if monitor.DeletedAt != nil {
 		return nil, sql.ErrNoRows
 	}
+	availability, err := m.Availability24hBatch(ctx, []Monitor{monitor})
+	return availability[monitorID], err
+}
 
-	const bucketSize = 30 * time.Minute
+const availabilityBucketSize = 30 * time.Minute
+
+func (m *Manager) AvailabilityWindow() time.Time {
+	return m.options.Now().UTC().Truncate(availabilityBucketSize)
+}
+
+// Availability24hBatch aggregates the visible histories in one indexed query.
+func (m *Manager) Availability24hBatch(ctx context.Context, monitors []Monitor) (map[string][]AvailabilityBucket, error) {
 	now := m.options.Now().UTC()
-	start := now.Truncate(bucketSize).Add(-47 * bucketSize)
-	result := make([]AvailabilityBucket, 48)
-	for index := range result {
-		result[index] = AvailabilityBucket{
-			StartedAt: start.Add(time.Duration(index) * bucketSize),
-			State:     AvailabilityGap,
+	start := now.Truncate(availabilityBucketSize).Add(-47 * availabilityBucketSize)
+	result := make(map[string][]AvailabilityBucket, len(monitors))
+	ids := make([]string, 0, len(monitors))
+	for _, monitor := range monitors {
+		if _, exists := result[monitor.ID]; exists {
+			continue
 		}
+		buckets := make([]AvailabilityBucket, 48)
+		for index := range buckets {
+			buckets[index] = AvailabilityBucket{
+				StartedAt: start.Add(time.Duration(index) * availabilityBucketSize),
+				State:     AvailabilityGap,
+			}
+		}
+		m.applyProvisionalAvailability(&buckets[len(buckets)-1], monitor, now)
+		result[monitor.ID] = buckets
+		ids = append(ids, monitor.ID)
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT checked_at, success FROM website_check_results
-		WHERE monitor_id = ? AND checked_at >= ? AND checked_at <= ? ORDER BY checked_at`,
-		monitorID, start.UnixNano(), now.UnixNano())
+	if len(ids) == 0 {
+		return result, nil
+	}
+	encodedIDs, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := m.db.QueryContext(ctx, `SELECT monitor_id, (checked_at - ?) / ? AS bucket, COUNT(*), SUM(success)
+		FROM json_each(?) CROSS JOIN website_check_results
+		WHERE monitor_id = json_each.value AND checked_at >= ? AND checked_at <= ?
+		GROUP BY monitor_id, bucket`, start.UnixNano(), availabilityBucketSize.Nanoseconds(),
+		string(encodedIDs), start.UnixNano(), now.UnixNano())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var checkedAt int64
-		var success bool
-		if err := rows.Scan(&checkedAt, &success); err != nil {
+		var id string
+		var index, total, successful int
+		if err := rows.Scan(&id, &index, &total, &successful); err != nil {
 			return nil, err
 		}
-		index := int(time.Unix(0, checkedAt).UTC().Sub(start) / bucketSize)
-		if index < 0 || index >= len(result) {
-			continue
-		}
-		bucket := &result[index]
-		bucket.TotalChecks++
-		if !success {
-			bucket.FailedChecks++
+		bucket := &result[id][index]
+		bucket.TotalChecks = total
+		bucket.SuccessfulChecks = successful
+		bucket.FailedChecks = total - successful
+		bucket.Provisional = false
+		bucket.State = AvailabilityUp
+		if bucket.FailedChecks > 0 {
 			bucket.State = AvailabilityDown
-		} else {
-			bucket.SuccessfulChecks++
-			if bucket.State == AvailabilityGap {
-				bucket.State = AvailabilityUp
-			}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	m.applyProvisionalAvailability(&result[len(result)-1], monitor, now)
 	return result, nil
 }
 
@@ -1330,6 +1367,38 @@ func (m *Manager) CurrentIncident(ctx context.Context, monitorID string) (*Incid
 		Duration:     duration,
 		NextCheckAt:  monitor.NextCheckAt,
 	}, nil
+}
+
+// CurrentIncidentStarts returns the active incident timing for the website list.
+func (m *Manager) CurrentIncidentStarts(ctx context.Context, ids []string) (map[string]IncidentSnapshot, error) {
+	result := make(map[string]IncidentSnapshot, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	encodedIDs, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := m.db.QueryContext(ctx, `SELECT monitor_id, MAX(started_at) FROM website_incidents
+		WHERE ended_at IS NULL AND monitor_id IN (SELECT value FROM json_each(?)) GROUP BY monitor_id`, string(encodedIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := m.options.Now().UTC()
+	for rows.Next() {
+		var id string
+		var startedAt int64
+		if err := rows.Scan(&id, &startedAt); err != nil {
+			return nil, err
+		}
+		start := time.Unix(0, startedAt).UTC()
+		result[id] = IncidentSnapshot{
+			Incident: Incident{MonitorID: id, StartedAt: start},
+			Duration: max(0, now.Sub(start)),
+		}
+	}
+	return result, rows.Err()
 }
 
 func (m *Manager) Close() {

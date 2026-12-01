@@ -25,6 +25,7 @@ const (
 
 type dockerBlockSample struct {
 	readBytes, writeBytes uint64
+	cpuTotal, systemCPU   uint64
 	collectedAt           time.Time
 }
 
@@ -140,9 +141,10 @@ func (c *dockerCollector) Snapshot(ctx context.Context, logicalCores int, now ti
 }
 
 func (c *dockerCollector) collectContainer(ctx context.Context, summary containertypes.Summary, logicalCores int, now time.Time) (RawContainer, dockerBlockSample, error) {
+	previous := c.previous[summary.ID]
 	response, err := c.client.ContainerStats(ctx, summary.ID, client.ContainerStatsOptions{
 		Stream:                false,
-		IncludePreviousSample: true,
+		IncludePreviousSample: previous.collectedAt.IsZero(),
 	})
 	if err != nil {
 		return RawContainer{}, dockerBlockSample{}, err
@@ -152,7 +154,22 @@ func (c *dockerCollector) collectContainer(ctx context.Context, summary containe
 	if err := json.NewDecoder(response.Body).Decode(&stats); err != nil {
 		return RawContainer{}, dockerBlockSample{}, err
 	}
-	container, sample := deriveDockerContainer(summary, stats, c.previous[summary.ID], logicalCores, now)
+	if !previous.collectedAt.IsZero() {
+		// Use the previous monitoring sample with one-shot stats instead of
+		// asking the engine to wait for a second sample on every request.
+		if stats.Read.IsZero() {
+			stats.Read = now
+		}
+		stats.PreRead = previous.collectedAt
+		stats.PreCPUStats.CPUUsage.TotalUsage = previous.cpuTotal
+		stats.PreCPUStats.SystemUsage = previous.systemCPU
+		if !stats.Read.After(previous.collectedAt) || stats.CPUStats.SystemUsage < previous.systemCPU {
+			stats.PreRead = stats.Read
+			stats.PreCPUStats.CPUUsage.TotalUsage = stats.CPUStats.CPUUsage.TotalUsage
+			stats.PreCPUStats.SystemUsage = stats.CPUStats.SystemUsage
+		}
+	}
+	container, sample := deriveDockerContainer(summary, stats, previous, logicalCores, now)
 	return container, sample, nil
 }
 
@@ -162,7 +179,10 @@ func deriveDockerContainer(summary containertypes.Summary, stats containertypes.
 	if collectedAt.IsZero() {
 		collectedAt = now
 	}
-	sample := dockerBlockSample{readBytes: readBytes, writeBytes: writeBytes, collectedAt: collectedAt}
+	sample := dockerBlockSample{
+		readBytes: readBytes, writeBytes: writeBytes, collectedAt: collectedAt,
+		cpuTotal: stats.CPUStats.CPUUsage.TotalUsage, systemCPU: stats.CPUStats.SystemUsage,
+	}
 	readRate, writeRate := 0.0, 0.0
 	elapsed := collectedAt.Sub(previous.collectedAt).Seconds()
 	if elapsed > 0 && readBytes >= previous.readBytes && writeBytes >= previous.writeBytes {
@@ -245,6 +265,9 @@ func (c *dockerCollector) OperateContainer(ctx context.Context, name string, act
 	default:
 		return errors.New("unsupported container action")
 	}
+	if err == nil {
+		delete(c.previous, containerID)
+	}
 	return err
 }
 
@@ -308,4 +331,5 @@ func containerName(summary containertypes.Summary) string {
 func (c *dockerCollector) markUnavailable(now time.Time, err error) {
 	c.retryAfter = now.Add(dockerRetryDelay)
 	c.lastFailure = err
+	clear(c.previous)
 }
