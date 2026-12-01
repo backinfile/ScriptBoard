@@ -23,6 +23,7 @@ const (
 	maxCatalogPages        = 100
 	maxCatalogRepositories = 480
 	maxExpandedImages      = 500
+	maxConcurrentTagChecks = 2
 	ImageTimePushed        = "pushed"
 	ImageTimeCreated       = "created"
 )
@@ -73,13 +74,17 @@ type TagResult struct {
 type Client struct {
 	client         *http.Client
 	inspectTimeout time.Duration
+	tagCache       *tagMetadataCache
 }
 
 func New(client *http.Client) *Client {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	return &Client{client: client, inspectTimeout: defaultInspectTimeout}
+	return &Client{
+		client: client, inspectTimeout: defaultInspectTimeout,
+		tagCache: &tagMetadataCache{entries: make(map[tagCacheKey]registryManifestMetadata)},
+	}
 }
 
 func NormalizeConfig(config Config) Config {
@@ -132,9 +137,28 @@ func ValidateConfig(config Config) error {
 }
 
 func (client *Client) Inspect(ctx context.Context, config Config) ([]ImageResult, error) {
+	return client.inspect(ctx, config, inspectionScope{})
+}
+
+// InspectStored reuses metadata only within the same saved card revision.
+func (client *Client) InspectStored(ctx context.Context, config Config, cardID, revision string) ([]ImageResult, error) {
+	return client.inspect(ctx, config, inspectionScope{cardID: cardID, revision: revision})
+}
+
+func (client *Client) inspect(ctx context.Context, config Config, scope inspectionScope) ([]ImageResult, error) {
 	config = NormalizeConfig(config)
 	if err := ValidateConfig(config); err != nil {
 		return nil, err
+	}
+	if config.SkipTLSVerify {
+		// Reuse one connection pool for the inspection, including Harbor's metadata requests.
+		inspector, closeConnections, err := client.withoutTLSVerification()
+		if err != nil {
+			return nil, err
+		}
+		defer closeConnections()
+		client = inspector
+		config.SkipTLSVerify = false
 	}
 	timeout := client.inspectTimeout
 	if timeout <= 0 {
@@ -185,7 +209,7 @@ func (client *Client) Inspect(ctx context.Context, config Config) ([]ImageResult
 		if earliestTag != "" {
 			selectedTags = append(selectedTags, earliestTag)
 		}
-		details := client.inspectTags(ctx, config, image, selectedTags)
+		details := client.inspectTags(ctx, config, scope, image, selectedTags)
 		result.Tags = details[:len(recentTags)]
 		if earliestTag != "" {
 			result.EarliestTag = &details[len(details)-1]
@@ -209,23 +233,26 @@ func (client *Client) Inspect(ctx context.Context, config Config) ([]ImageResult
 	return results, nil
 }
 
-func (client *Client) inspectTags(ctx context.Context, config Config, image string, tags []string) []TagResult {
+func (client *Client) inspectTags(ctx context.Context, config Config, scope inspectionScope, image string, tags []string) []TagResult {
 	results := make([]TagResult, len(tags))
 	var wait sync.WaitGroup
-	for index, tag := range tags {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			results[index] = client.inspectTag(ctx, config, image, tag)
-		}()
+	// Limit the request burst when a refresh loads several versions of the same repository.
+	workers := min(maxConcurrentTagChecks, len(tags))
+	for worker := range workers {
+		wait.Go(func() {
+			for index := worker; index < len(tags); index += workers {
+				results[index] = client.inspectTag(ctx, config, tagCacheKey{scope: scope, image: image, tag: tags[index]})
+			}
+		})
 	}
 	wait.Wait()
 	return results
 }
 
-func (client *Client) inspectTag(ctx context.Context, config Config, image, tag string) TagResult {
-	result := TagResult{Tag: tag}
-	metadata, _ := client.registryManifestMetadata(ctx, config, image, tag, 2)
+func (client *Client) inspectTag(ctx context.Context, config Config, key tagCacheKey) TagResult {
+	result := TagResult{Tag: key.tag}
+	previous := client.tagCache.get(key)
+	metadata, _ := client.registryManifestMetadata(ctx, config, key.image, key.tag, 2, previous)
 	// Only publish a size range when every platform supplied complete metadata.
 	if metadata.CompressedSizesComplete && len(metadata.CompressedSizes) > 0 {
 		result.CompressedSizeMinBytes = metadata.CompressedSizes[0]
@@ -236,14 +263,24 @@ func (client *Client) inspectTag(ctx context.Context, config Config, image, tag 
 		}
 		result.CompressedSizeAvailable = true
 	}
-	if pushedAt, ok := client.harborPushTime(ctx, config, image, tag); ok {
+	if pushedAt, ok := client.harborPushTime(ctx, config, key.image, key.tag); ok {
 		result.PushedAt = pushedAt
 		result.PushTimeAvailable = true
 		result.TimeSource = ImageTimePushed
-	} else if createdAt, ok := client.registryImageCreatedTime(ctx, config, image, metadata.ConfigDigest); ok {
-		result.PushedAt = createdAt
-		result.PushTimeAvailable = true
-		result.TimeSource = ImageTimeCreated
+	} else {
+		if metadata.createdAt.IsZero() {
+			metadata.createdAt, _ = client.registryImageCreatedTime(ctx, config, key.image, metadata.ConfigDigest)
+		}
+		if !metadata.createdAt.IsZero() {
+			result.PushedAt = metadata.createdAt
+			result.PushTimeAvailable = true
+			result.TimeSource = ImageTimeCreated
+		}
+	}
+	// Cache only complete details and leave Harbor push times live. Expiration also
+	// forces a new read of child manifests and config blobs after a period of reuse.
+	if metadata.cacheUntil.IsZero() && metadata.etag != "" && result.CompressedSizeAvailable && result.PushTimeAvailable {
+		client.tagCache.put(key, metadata)
 	}
 	return result
 }
@@ -460,37 +497,26 @@ func (client *Client) doAuthenticated(ctx context.Context, endpoint string, conf
 }
 
 func (client *Client) doAuthenticatedAccept(ctx context.Context, endpoint string, config Config, accept string) (*http.Response, error) {
-	return client.doAuthenticatedMethod(ctx, http.MethodGet, endpoint, config, accept)
+	return client.doAuthenticatedMethod(ctx, http.MethodGet, endpoint, config, accept, "")
 }
 
-func (client *Client) doAuthenticatedMethod(ctx context.Context, method, endpoint string, config Config, accept string) (*http.Response, error) {
+func (client *Client) doAuthenticatedMethod(ctx context.Context, method, endpoint string, config Config, accept, ifNoneMatch string) (*http.Response, error) {
 	if config.SkipTLSVerify {
-		copyClient := *client.client
-		transport, ok := copyClient.Transport.(*http.Transport)
-		if copyClient.Transport == nil {
-			transport, ok = http.DefaultTransport.(*http.Transport)
+		inspector, closeConnections, err := client.withoutTLSVerification()
+		if err != nil {
+			return nil, err
 		}
-		if !ok {
-			return nil, errors.New("transport does not support explicit TLS configuration")
-		}
-		transport = transport.Clone()
-		if transport.TLSClientConfig == nil {
-			transport.TLSClientConfig = &tls.Config{}
-		} else {
-			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
-		}
-		transport.TLSClientConfig.InsecureSkipVerify = true // Explicit per-connection choice; never change the shared transport.
-		copyClient.Transport = transport
-		copyInspector := *client
-		copyInspector.client = &copyClient
-		client = &copyInspector
-		defer transport.CloseIdleConnections()
+		defer closeConnections()
+		client = inspector
 	}
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Accept", accept)
+	if ifNoneMatch != "" {
+		request.Header.Set("If-None-Match", ifNoneMatch)
+	}
 	if config.AuthMode == "basic" || config.Username != "" {
 		request.SetBasicAuth(config.Username, config.Password)
 	}
@@ -510,6 +536,26 @@ func (client *Client) doAuthenticatedMethod(ctx context.Context, method, endpoin
 	retry := request.Clone(ctx)
 	retry.Header.Set("Authorization", "Bearer "+token)
 	return client.doRegistryRequest(retry)
+}
+
+func (client *Client) withoutTLSVerification() (*Client, func(), error) {
+	copyClient := *client.client
+	transport, ok := copyClient.Transport.(*http.Transport)
+	if copyClient.Transport == nil {
+		transport, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if !ok {
+		return nil, nil, errors.New("transport does not support explicit TLS configuration")
+	}
+	transport = transport.Clone()
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.InsecureSkipVerify = true // Explicit per-connection choice on the cloned transport.
+	copyClient.Transport = transport
+	copyInspector := *client
+	copyInspector.client = &copyClient
+	return &copyInspector, transport.CloseIdleConnections, nil
 }
 
 func (client *Client) doRegistryRequest(request *http.Request) (*http.Response, error) {
@@ -632,21 +678,28 @@ type registryManifestMetadata struct {
 	ConfigDigest            string
 	CompressedSizes         []int64
 	CompressedSizesComplete bool
+	etag                    string
+	createdAt               time.Time
+	cacheUntil              time.Time
 }
 
-func (client *Client) registryManifestMetadata(ctx context.Context, config Config, image, reference string, remainingDepth int) (registryManifestMetadata, bool) {
+func (client *Client) registryManifestMetadata(ctx context.Context, config Config, image, reference string, remainingDepth int, previous registryManifestMetadata) (registryManifestMetadata, bool) {
 	if remainingDepth < 1 {
 		return registryManifestMetadata{}, false
 	}
 	manifestURL := config.Endpoint + "/v2/" + escapeRepository(image) + "/manifests/" + url.PathEscape(reference)
-	response, err := client.doAuthenticatedAccept(ctx, manifestURL, config, strings.Join([]string{
+	response, err := client.doAuthenticatedMethod(ctx, http.MethodGet, manifestURL, config, strings.Join([]string{
 		"application/vnd.oci.image.manifest.v1+json",
 		"application/vnd.oci.image.index.v1+json",
 		"application/vnd.docker.distribution.manifest.v2+json",
 		"application/vnd.docker.distribution.manifest.list.v2+json",
-	}, ", "))
+	}, ", "), previous.etag)
 	if err != nil {
 		return registryManifestMetadata{}, false
+	}
+	if response.StatusCode == http.StatusNotModified && previous.etag != "" {
+		response.Body.Close()
+		return previous, true
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		response.Body.Close()
@@ -671,6 +724,10 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 		return registryManifestMetadata{}, false
 	}
 	metadata := registryManifestMetadata{}
+	if etag := response.Header.Get("ETag"); len(etag) >= 2 && etag[0] == '"' && etag[len(etag)-1] == '"' &&
+		!strings.Contains(etag[1:len(etag)-1], `"`) {
+		metadata.etag = etag
+	}
 	if digestPattern.MatchString(manifest.Config.Digest) {
 		metadata.ConfigDigest = manifest.Config.Digest
 		if manifest.Config.Size != nil && *manifest.Config.Size >= 0 {
@@ -704,7 +761,7 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 			continue
 		}
 		foundChild = true
-		if childMetadata, ok := client.registryManifestMetadata(ctx, config, image, child.Digest, remainingDepth-1); ok {
+		if childMetadata, ok := client.registryManifestMetadata(ctx, config, image, child.Digest, remainingDepth-1, registryManifestMetadata{}); ok {
 			if metadata.ConfigDigest == "" {
 				metadata.ConfigDigest = childMetadata.ConfigDigest
 			}

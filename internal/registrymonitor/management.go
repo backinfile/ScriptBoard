@@ -249,7 +249,7 @@ func (client *Client) DeleteManifest(ctx context.Context, config Config, target 
 	if !imagePattern.MatchString(target.Repository) || !digestPattern.MatchString(target.Digest) {
 		return errors.New("invalid deletion target")
 	}
-	response, err := client.doAuthenticatedMethod(ctx, http.MethodDelete, config.Endpoint+"/v2/"+escapeRepository(target.Repository)+"/manifests/"+url.PathEscape(target.Digest), config, manifestAccept)
+	response, err := client.doAuthenticatedMethod(ctx, http.MethodDelete, config.Endpoint+"/v2/"+escapeRepository(target.Repository)+"/manifests/"+url.PathEscape(target.Digest), config, manifestAccept, "")
 	if err != nil {
 		return err
 	}

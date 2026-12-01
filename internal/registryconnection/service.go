@@ -451,7 +451,7 @@ func (service *Service) Inspect(ctx context.Context, cardID string) ([]registrym
 	}
 	config := record.Config
 	config.Password = record.Password
-	return service.inspector.Inspect(ctx, config)
+	return service.inspector.InspectStored(ctx, config, cardID, record.Revision)
 }
 
 func (service *Service) Test(ctx context.Context, cardID string, config registrymonitor.Config, password string, preserve bool) ([]registrymonitor.ImageResult, error) {
