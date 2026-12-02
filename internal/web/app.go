@@ -2083,12 +2083,19 @@ func (w *pageResponseWriter) finish(a *App, request *http.Request) {
 	}
 	body := w.bufferedBody()
 	if w.status >= 400 && strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+		if strings.HasPrefix(request.URL.Path, "/remote/") && strings.Contains(request.Header.Get("Accept"), "application/json") {
+			// Workspace API clients need the operation error, including failures raised by route middleware.
+			w.Header().Del("Content-Length")
+			w.Header().Set("Cache-Control", "no-store")
+			writeApplicationJSONError(w.ResponseWriter, w.status, "request_failed", strings.TrimSpace(string(body)))
+			return
+		}
 		body = renderApplicationError(request, w.status, strings.TrimSpace(string(body)))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
 	locale := resolveWebLocale(request)
 	publicPage := strings.HasPrefix(request.URL.Path, "/public/")
-	if request.URL.Path != "/login" && request.URL.Path != "/setup" && !publicPage {
+	if strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") && request.URL.Path != "/login" && request.URL.Path != "/setup" && !publicPage {
 		if request.Header.Get("X-ScriptBoard-Navigation") == "pjax" {
 			body = []byte(prepareApplicationDocument(body, locale))
 		} else {
@@ -2431,7 +2438,7 @@ var appCSS = mustWebAsset("ui/assets/app.css") + "\n" + mustWebAsset("ui/assets/
 
 var workbenchJS = mustWebAsset("ui/assets/workbench.js")
 
-var appJS = mustWebAsset("ui/assets/kubernetes-topology.js") + "\n" + mustWebAsset("ui/assets/file-jump.js") + "\n" + mustWebAsset("ui/assets/app.js") + "\n" + mustWebAsset("ui/assets/registries.js") + "\n" + mustWebAsset("ui/assets/registry-card-tree.js") + "\n" + mustWebAsset("ui/assets/git-projects.js") + "\n" + mustWebAsset("ui/assets/remote-loader.js") + "\n" + mustWebAsset("ui/assets/remote-update.js")
+var appJS = mustWebAsset("ui/assets/fullscreen.js") + "\n" + mustWebAsset("ui/assets/kubernetes-topology.js") + "\n" + mustWebAsset("ui/assets/file-jump.js") + "\n" + mustWebAsset("ui/assets/app.js") + "\n" + mustWebAsset("ui/assets/registries.js") + "\n" + mustWebAsset("ui/assets/registry-card-tree.js") + "\n" + mustWebAsset("ui/assets/git-projects.js") + "\n" + mustWebAsset("ui/assets/remote-loader.js") + "\n" + mustWebAsset("ui/assets/remote-update.js")
 
 var markdownItJS = mustWebAsset("ui/assets/markdown-it.min.js")
 

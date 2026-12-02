@@ -128,7 +128,8 @@ func (s *Service) sample(ctx context.Context, h Host) {
 		v.Failures = 0
 	}
 	v.Alert = ""
-	if v.Failures >= max(1, v.Options.Consecutive) && v.Options.MutedUntil < m.Time {
+	muted := v.Options.MutedUntil > m.Time
+	if v.Failures >= max(1, v.Options.Consecutive) && !muted {
 		v.Alert = "threshold"
 		if m.Error != "" {
 			v.Alert = "offline"
@@ -140,7 +141,6 @@ func (s *Service) sample(ctx context.Context, h Host) {
 	}
 	v.Next = time.Now().Add(interval)
 	next := v.Alert
-	muted := v.Options.MutedUntil >= m.Time
 	s.mu.Unlock()
 	if old != next && !muted && s.Notify != nil {
 		if next == "" {

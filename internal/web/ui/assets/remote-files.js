@@ -14,31 +14,70 @@ export async function fileBrowser(ui, hostID, generation) {
     return btoa(s);
   };
   const bytes = (s) => Uint8Array.from(atob(s || ""), (c) => c.charCodeAt(0));
-  async function transfer(title, work) {
+  async function refreshDirectory(host, path) {
+    if (!active()) return;
+    await Promise.all(
+      panes
+        .filter((p) => p.host === host && p.path === path)
+        .map((p) => p.load()),
+    );
+  }
+  async function transfer(title, host, dir, work, review) {
     const line = el("div", undefined, "rw-row"),
-      label = el("span", title),
-      progress = el("progress"),
-      controller = new AbortController();
+      label = el("span", title);
     queue.prepend(line);
-    line.append(label, progress);
-    const stop = button(t("取消", "Cancel"), () => controller.abort());
-    line.append(stop);
-    try {
-      await work(controller.signal, (n, total) => {
-        if (total) progress.max = total;
-        progress.value = n;
-      });
-      progress.max = 1;
-      progress.value = 1;
-      stop.remove();
-    } catch (e) {
-      progress.remove();
-      stop.remove();
-      line.append(
-        el("span", e.message),
-        button(t("重试", "Retry"), () => transfer(title, work)),
+    async function run() {
+      const progress = el("progress"),
+        controller = new AbortController();
+      line.replaceChildren(
+        label,
+        progress,
+        button(t("取消", "Cancel"), () => controller.abort()),
       );
+      try {
+        await work(controller.signal, (n, total) => {
+          if (total) progress.max = total;
+          progress.value = n;
+        });
+      } catch (e) {
+        const conflict = review && e.code === "file_changed";
+        line.replaceChildren(
+          label,
+          el(
+            "span",
+            e.name === "AbortError" ? t("已取消", "Cancelled") : e.message,
+          ),
+          button(
+            conflict
+              ? t("重新读取并对照", "Reload and compare")
+              : t("重试", "Retry"),
+            conflict
+              ? async () => {
+                  if (await review()) await run();
+                }
+              : run,
+          ),
+        );
+        return;
+      }
+      // Refresh separately: a list failure must never offer to repeat a committed write.
+      line.replaceChildren(label, el("span", t("已完成", "Completed")));
+      async function refresh() {
+        try {
+          await refreshDirectory(host, dir);
+          line.replaceChildren(label, el("span", t("已完成", "Completed")));
+        } catch (error) {
+          line.replaceChildren(
+            label,
+            el("span", t("已完成", "Completed")),
+            el("span", error.message),
+            button(t("刷新目录", "Refresh directory"), refresh),
+          );
+        }
+      }
+      await refresh();
     }
+    await run();
   }
   async function upload(host, path, blob, signal, report, version = "") {
     const key = await api(
@@ -181,12 +220,15 @@ export async function fileBrowser(ui, hostID, generation) {
         await load();
       },
     );
-    let entries = [];
+    let entries = [],
+      revision = 0;
     async function load() {
-      const h = p.host,
+      const current = ++revision,
+        h = p.host,
         v = p.path;
       const d = await api("file.list", { HostID: h, Path: v });
-      if (!active() || h !== p.host || v !== p.path) return;
+      if (!active() || current !== revision || h !== p.host || v !== p.path)
+        return;
       p.path = d.Path;
       pathBox.value = d.Path;
       entries = d.Entries;
@@ -203,11 +245,10 @@ export async function fileBrowser(ui, hostID, generation) {
             HostID: target,
             Path: join(dir, rel.slice(0, rel.lastIndexOf("/"))),
           });
-        await transfer(rel, (signal, report) =>
+        await transfer(rel, target, dir, (signal, report) =>
           upload(target, join(dir, rel), f, signal, report),
         );
       }
-      await load();
     }
     function picker(directory) {
       const field = el("input");
@@ -253,7 +294,7 @@ export async function fileBrowser(ui, hostID, generation) {
         const dest = join(parent, entry.name);
         if (entry.isFile) {
           const f = await new Promise((ok, fail) => entry.file(ok, fail));
-          await transfer(entry.name, (signal, report) =>
+          await transfer(entry.name, target, dir, (signal, report) =>
             upload(target, dest, f, signal, report),
           );
           return;
@@ -269,7 +310,7 @@ export async function fileBrowser(ui, hostID, generation) {
         }
       }
       for (const entry of items) await visit(entry, dir);
-      await load();
+      await refreshDirectory(target, dir);
     });
     filter.oninput = draw;
     pathBox.onkeydown = ui.handle(async (e) => {
@@ -297,29 +338,49 @@ export async function fileBrowser(ui, hostID, generation) {
                 return;
               }
               const h = p.host,
-                data = await api("file.text", { HostID: h, Path: entry.Path });
-              const v = await dialog(
-                entry.Name,
-                [["text", t("文本", "Text"), "area"]],
-                {
-                  text: new TextDecoder("utf-8", { fatal: true }).decode(
-                    bytes(data.Data),
-                  ),
-                },
-              );
-              if (v) {
-                await transfer(entry.Name, (signal, report) =>
-                  upload(
-                    h,
-                    entry.Path,
-                    new Blob([v.text]),
-                    signal,
-                    report,
-                    data.Version,
-                  ),
-                );
-                await load();
+                dir = p.path;
+              let draft, version;
+              async function editText() {
+                const data = await api("file.text", {
+                  HostID: h,
+                  Path: entry.Path,
+                });
+                const current = new TextDecoder("utf-8", {
+                  fatal: true,
+                }).decode(bytes(data.Data));
+                const fields = [["text", t("文本", "Text"), "area"]];
+                if (draft !== undefined)
+                  fields.unshift([
+                    "current",
+                    t("服务器当前内容", "Current server text"),
+                    "area",
+                    { readOnly: true },
+                  ]);
+                const edited = await dialog(entry.Name, fields, {
+                  current,
+                  text: draft ?? current,
+                });
+                if (!edited) return false;
+                draft = edited.text;
+                version = data.Version;
+                return true;
               }
+              if (await editText())
+                await transfer(
+                  entry.Name,
+                  h,
+                  dir,
+                  (signal, report) =>
+                    upload(
+                      h,
+                      entry.Path,
+                      new Blob([draft]),
+                      signal,
+                      report,
+                      version,
+                    ),
+                  editText,
+                );
             },
             "rw-tab",
           ),
@@ -356,10 +417,11 @@ export async function fileBrowser(ui, hostID, generation) {
               throw Error(
                 t("请选择其他目标目录", "Choose another destination"),
               );
-            await transfer(entry.Name, (s, r) =>
-              copy(h, entry, other.host, other.path, s, r),
+            const target = other.host,
+              dir = other.path;
+            await transfer(entry.Name, target, dir, (s, r) =>
+              copy(h, entry, target, dir, s, r),
             );
-            await other.load();
           }),
           button(t("重命名", "Rename"), async () => {
             const v = await dialog(entry.Name, [["name", t("名称", "Name")]], {

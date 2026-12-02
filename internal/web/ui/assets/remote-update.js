@@ -35,7 +35,9 @@
           ? Math.min(100, Math.floor((prep.received * 100) / prep.total))
           : null;
       if (nav) {
-        nav.hidden = !ready && !busy && !data.update_available;
+        nav.hidden =
+          !data.can_check ||
+          (!ready && !busy && data.check_status !== "available");
         nav.lastElementChild.textContent =
           text + (busy && percent !== null ? " " + percent + "%" : "");
       }

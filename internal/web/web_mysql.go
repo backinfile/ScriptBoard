@@ -414,7 +414,7 @@ func (a *App) executeMySQLSQL(response http.ResponseWriter, request *http.Reques
 	}
 	if strings.Contains(request.Header.Get("Accept"), "application/json") {
 		if err != nil {
-			http.Error(response, state.Error, http.StatusBadRequest)
+			writeApplicationJSONError(response, http.StatusBadRequest, "query_failed", state.Error)
 			return
 		}
 		response.Header().Set("Content-Type", "application/json")

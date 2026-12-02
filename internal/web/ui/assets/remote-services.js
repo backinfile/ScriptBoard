@@ -144,11 +144,14 @@ export function connections(ui, generation) {
   }
   let timer,
     closed = false;
+  const pollStatus = el("small");
+  content.append(pollStatus);
   async function poll() {
     if (closed) return;
     try {
       if (!document.hidden) {
         const catalog = await api("catalog");
+        pollStatus.textContent = "";
         if (
           !closed &&
           state.generation === generation &&
@@ -159,7 +162,8 @@ export function connections(ui, generation) {
         }
       }
     } catch (e) {
-      if (!closed && e.name !== "AbortError") ui.message(e.message);
+      if (!closed && e.name !== "AbortError")
+        pollStatus.textContent = e.message;
     } finally {
       if (!closed) timer = setTimeout(poll, 5000);
     }
@@ -170,15 +174,27 @@ export function connections(ui, generation) {
     clearTimeout(timer);
   };
 }
-function chart(el, series, colors = ["#3b5bfd", "#13977c"]) {
+function chart(el, series, labels) {
   const c = el("canvas", undefined, "rw-spark");
+  const figure = el("figure", undefined, "rw-chart");
+  const legend = el("figcaption", undefined, "rw-tools");
+  figure.append(c, legend);
   c.width = 640;
   c.height = 90;
   const ctx = c.getContext("2d");
   series.forEach((values, i) => {
-    const max = Math.max(1, ...values),
-      min = Math.min(0, ...values);
-    ctx.strokeStyle = colors[i % colors.length];
+    // Monitoring compares percentages; SQL result charts keep their native numeric range.
+    const max = labels ? 100 : Math.max(1, ...values),
+      min = labels ? 0 : Math.min(0, ...values);
+    const color =
+      ["#3b5bfd", "#13836a", "#b05029", "#9148a7"][i] ||
+      `hsl(${(i * 137) % 360} 62% 42%)`;
+    ctx.strokeStyle = color;
+    if (labels) {
+      const key = el("span", labels[i], "rw-chart-key");
+      key.style.borderColor = color;
+      legend.append(key);
+    }
     ctx.lineWidth = 2;
     ctx.beginPath();
     values.forEach((v, j) => {
@@ -189,7 +205,8 @@ function chart(el, series, colors = ["#3b5bfd", "#13977c"]) {
     });
     ctx.stroke();
   });
-  return c;
+  if (labels) legend.prepend(el("small", "0–100%"));
+  return figure;
 }
 export function monitor(ui, generation) {
   const { t, el, button, dialog, api, state, content, host } = ui;
@@ -198,14 +215,19 @@ export function monitor(ui, generation) {
     table = false;
   const controls = el("div", undefined, "rw-tools"),
     list = el("div"),
-    details = el("pre");
-  content.append(controls, list, details);
+    details = el("pre"),
+    pollStatus = el("small");
+  content.append(controls, pollStatus, list, details);
   let latest = {};
   const alerts = new Map();
+  const cleanups = [];
   async function options() {
     const h = host();
     if (!h) return;
-    const opt = latest[h.ID]?.Options || {};
+    const snapshot = await api("monitor.get");
+    if (closed || host()?.ID !== h.ID) return;
+    const opt = snapshot[h.ID]?.Options || {};
+    const wasMuted = opt.MutedUntil > Math.floor(Date.now() / 1000);
     const v = await dialog(
       h.Name,
       [
@@ -215,28 +237,69 @@ export function monitor(ui, generation) {
         ["Consecutive", t("连续次数", "Consecutive samples"), "number"],
         ["mute", t("静默一小时", "Mute for one hour"), "checkbox"],
       ],
-      { Enabled: true, CPU: 90, Memory: 90, Consecutive: 3, ...opt },
+      {
+        Enabled: true,
+        CPU: 90,
+        Memory: 90,
+        Consecutive: 3,
+        ...opt,
+        mute: wasMuted,
+      },
     );
     if (!v) return;
     await api("monitor.options", {
       HostID: h.ID,
       Monitor: {
         ...v,
-        MutedUntil: v.mute ? Math.floor(Date.now() / 1000) + 3600 : 0,
+        // Saving a threshold must preserve the existing mute deadline, even if it just expired.
+        MutedUntil: v.mute
+          ? wasMuted
+            ? opt.MutedUntil
+            : Math.floor(Date.now() / 1000) + 3600
+          : 0,
       },
     });
     await update();
   }
+  const wall = button(t("全屏", "Fullscreen"), () => fullscreen.toggle());
+  wall.dataset.enterLabel = wall.textContent;
+  wall.dataset.exitLabel = t("退出全屏", "Exit fullscreen");
+  wall.dataset.fullscreenText = "";
+  const fullscreen = window.ScriptBoardFullscreen(
+    content,
+    content,
+    wall,
+    cleanups,
+  );
+  const notifications = button("", async () => {
+    try {
+      await Notification.requestPermission();
+    } finally {
+      syncNotifications();
+    }
+  });
+  function syncNotifications() {
+    const permission =
+      window.isSecureContext && window.Notification?.permission;
+    notifications.disabled = permission !== "default";
+    notifications.textContent =
+      permission === "granted"
+        ? t("通知已允许", "Notifications allowed")
+        : permission === "denied"
+          ? t("通知已阻止", "Notifications blocked")
+          : permission === "default"
+            ? t("启用通知", "Enable notifications")
+            : t("通知不可用", "Notifications unavailable");
+  }
+  syncNotifications();
   controls.append(
     button(t("监控设置", "Settings"), options),
     button(t("卡片 / 表格", "Cards / table"), () => {
       table = !table;
       paint();
     }),
-    button(t("全屏", "Wallboard"), () => content.requestFullscreen()),
-    button(t("通知", "Notifications"), async () => {
-      if ("Notification" in window) await Notification.requestPermission();
-    }),
+    wall,
+    notifications,
   );
   for (const [type, cn, en] of [
     ["logs", "日志", "Logs"],
@@ -288,6 +351,8 @@ export function monitor(ui, generation) {
     let rows = table ? el("table", undefined, "rw-data") : list;
     if (table) list.append(rows);
     const comparison = [];
+    const names = [];
+    syncNotifications();
     for (const h of state.catalog.Hosts) {
       const v = latest[h.ID];
       if (!v?.Options.Enabled) continue;
@@ -323,27 +388,38 @@ export function monitor(ui, generation) {
         if (text) row.append(el(table ? "td" : "span", text));
       if (!table && history.length)
         row.append(
-          chart(el, [history.map((x) => x.CPU), history.map((x) => x.Memory)]),
+          chart(
+            el,
+            [history.map((x) => x.CPU), history.map((x) => x.Memory)],
+            ["CPU", t("内存", "Memory")],
+          ),
         );
       comparison.push(history.map((x) => x.CPU));
+      names.push(h.Name);
       if (
         v.Alert &&
         alerts.get(h.ID) !== v.Alert &&
         window.Notification?.permission === "granted"
-      )
-        new Notification(h.Name, { body: v.Alert });
+      ) {
+        try {
+          new Notification(h.Name, { body: v.Alert });
+        } catch (error) {
+          pollStatus.textContent = error.message;
+        }
+      }
       alerts.set(h.ID, v.Alert);
     }
     if (comparison.length > 1)
       list.append(
         el("h3", t("多主机 CPU 趋势", "CPU comparison")),
-        chart(el, comparison),
+        chart(el, comparison, names),
       );
   }
   async function update() {
     const data = await api("monitor.get");
     if (!closed && state.generation === generation) {
       latest = data;
+      pollStatus.textContent = "";
       paint();
     }
   }
@@ -351,7 +427,7 @@ export function monitor(ui, generation) {
     try {
       await update();
     } catch (e) {
-      if (!closed) ui.message(e.message);
+      if (!closed) pollStatus.textContent = e.message;
     }
     if (!closed) timer = setTimeout(poll, 5000);
   }
@@ -359,6 +435,7 @@ export function monitor(ui, generation) {
   return () => {
     closed = true;
     clearTimeout(timer);
+    for (const cleanup of cleanups) cleanup();
   };
 }
 export async function databases(ui, generation) {
@@ -503,7 +580,12 @@ export async function databases(ui, generation) {
               signal: c.signal,
             },
           );
-          if (!response.ok) throw Error(await response.text());
+          if (!response.ok) {
+            const error = response.headers.get("content-type")?.includes("json")
+              ? await response.json()
+              : {};
+            throw Error(error.error?.message || response.statusText);
+          }
           const v = await response.json();
           data = {
             Columns: v.Columns || [],

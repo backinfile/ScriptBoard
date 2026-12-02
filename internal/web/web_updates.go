@@ -177,6 +177,10 @@ func (a *App) checkUpdate(response http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		a.recordAuditForRequest(request, "update_check_requested", "stable", "failed")
 		status := http.StatusBadGateway
+		if errors.Is(err, updatepkg.ErrDevelopmentCheck) {
+			http.Error(response, webText(locale, "updates.development_capability"), http.StatusConflict)
+			return
+		}
 		if errors.Is(err, updatepkg.ErrUnknownSource) {
 			status = http.StatusBadRequest
 		}

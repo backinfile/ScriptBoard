@@ -214,7 +214,7 @@ func TestManagerChecksAndPersistsSignedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !snapshot.UpdateAvailable || snapshot.Latest == nil || snapshot.Latest.Version != "1.2.3" {
+	if !snapshot.CanCheck || snapshot.CheckStatus != "available" || !snapshot.UpdateAvailable || snapshot.Latest == nil || snapshot.Latest.Version != "1.2.3" {
 		t.Fatalf("snapshot = %#v", snapshot)
 	}
 	cache, err := loadCache(manager.stateRoot)
@@ -324,6 +324,15 @@ func (source *countingReleaseSource) Check(context.Context, string) (RemoteRelea
 
 func (*countingReleaseSource) Download(context.Context, string, string, Asset) error { return nil }
 
+func TestDevelopmentCheckStaysLocal(t *testing.T) {
+	source := &countingReleaseSource{}
+	manager := NewManager(ManagerConfig{StateRoot: t.TempDir(), Build: &buildinfo.Info{}, Source: source, CheckEnabled: true})
+	state, err := manager.Check(context.Background(), true)
+	if !errors.Is(err, ErrDevelopmentCheck) || source.checks != 0 || state.CanCheck || state.CheckEnabled || state.CheckStatus != "development" {
+		t.Fatalf("development check: %v, calls %d, state %+v", err, source.checks, state)
+	}
+}
+
 func TestManagerAllowsImmediateRetryWithAnotherSource(t *testing.T) {
 	current := buildinfo.Info{
 		Version: "1.0.0", Tag: "v1.0.0", Commit: strings.Repeat("a", 40), BuiltAt: "2026-07-28T00:00:00Z",
@@ -369,12 +378,16 @@ func TestManagerPersistsFirstCheckFailure(t *testing.T) {
 		StateRoot: stateRoot, Build: &current, Source: fakeReleaseSource{err: errors.New("offline")},
 		Now: func() time.Time { return checkedAt },
 	})
+	initial := manager.Snapshot()
+	if !initial.CanCheck || initial.CheckEnabled || initial.CanApply || initial.CheckStatus != "unchecked" {
+		t.Fatalf("new portable snapshot = %+v", initial)
+	}
 	if _, err := manager.Check(context.Background(), true); err == nil {
 		t.Fatal("offline check succeeded")
 	}
 	restarted := NewManager(ManagerConfig{StateRoot: stateRoot, Build: &current})
 	snapshot := restarted.Snapshot()
-	if snapshot.LastError != "offline" || !snapshot.CheckedAt.Equal(checkedAt) {
+	if snapshot.CheckStatus != "check_failed" || snapshot.LastError != "offline" || !snapshot.CheckedAt.Equal(checkedAt) {
 		t.Fatalf("persisted check snapshot = %#v", snapshot)
 	}
 }

@@ -1157,6 +1157,9 @@ func TestUpdateSourcesRenderInRightmostSettingsDrawer(t *testing.T) {
 			t.Fatalf("update source drawer does not contain %q: %s", expected, html)
 		}
 	}
+	if strings.Contains(html, `action="/settings/updates/check"`) {
+		t.Fatal("development build offered a release check")
+	}
 	displayIndex := strings.Index(html, `href="/settings/integrations"`)
 	updateIndex := strings.Index(html, `href="/settings/maintenance"`)
 	if displayIndex < 0 || updateIndex < displayIndex {

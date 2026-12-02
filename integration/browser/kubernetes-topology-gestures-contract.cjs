@@ -41,6 +41,7 @@ async function openGraph(page, fullscreen = true) {
   });
   await page.goto(monitorURL);
   await page.addStyleTag({ path: asset("kubernetes-monitor.css") });
+  await page.addScriptTag({ path: asset("fullscreen.js") });
   await page.addScriptTag({ path: asset("kubernetes-topology.js") });
   await page.evaluate(() => {
     const root = document.querySelector("main");
@@ -67,7 +68,9 @@ const canvasSelector = "[data-kubernetes-canvas]";
 const fullscreenSelector = "[data-kubernetes-fullscreen]";
 
 async function camera(page) {
-  return page.locator(canvasSelector).evaluate(canvas => {
+  return page.locator(canvasSelector).evaluate(async canvas => {
+    // Fullscreen resizes the canvas before ResizeObserver recenters its transform.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const matrix = new DOMMatrix(getComputedStyle(canvas.firstElementChild).transform);
     return {
       x: matrix.e, y: matrix.f, zoom: matrix.a,
@@ -163,7 +166,7 @@ async function touchAndEmbeddedFullscreen(browser) {
 
   const toggle = page.locator(fullscreenSelector);
   await toggle.tap();
-  const overlay = page.locator(".kubernetes-topology-fullscreen-dialog");
+  const overlay = page.locator(".workspace-fullscreen-dialog");
   await overlay.and(page.locator(":modal")).waitFor();
   await page.waitForFunction(() => document.querySelector("[data-kubernetes-canvas]").clientHeight > innerHeight * 0.75);
   assert.equal(await toggle.getAttribute("aria-label"), "Exit full screen");

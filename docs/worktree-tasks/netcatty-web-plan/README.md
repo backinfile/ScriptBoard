@@ -200,6 +200,12 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 写一个优化方案
 
+> 全部优化下吧
+
+> 允许在botyun上部署测试
+
+> 允许在botyun上更新替换（或者卸载重新安装）
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -228,3 +234,5 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 按用户选择，保留功能分支、工作树、本机部署和测试数据供试用，合并暂缓。随后使用 Chrome 扩展在真实 SSH 主机上验证了 MariaDB 备份恢复、三种数据库的连接模式、SFTP 和容器启停。操作证据、复现问题和更新验证范围见[Chrome 远程工作台试用报告](chrome-trial.md)。
 
 [试用后优化方案](trial-optimization-plan.md)记录了远程错误、SFTP 重试、主机分组、监控和自动更新的改动建议与验收条件。此次交付为方案文档。
+
+试用后的改动已实现。SFTP 保留冲突草稿和原传输目标，主机筛选稳定分组，监控回显静默、通知与全屏状态，更新页面按构建能力显示入口。浏览器验收和远端部署结果见[试用报告](chrome-trial.md)。

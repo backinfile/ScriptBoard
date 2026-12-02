@@ -79,7 +79,11 @@ func (a *App) workspaceAPI(w http.ResponseWriter, r *http.Request) {
 	current := r.Context().Value(sessionContextKey).(session)
 	data, e := a.workspaceCall(r.Context(), current, v)
 	if e != nil {
-		http.Error(w, e.Error(), 400)
+		if errors.Is(e, rw.ErrFileChanged) {
+			writeApplicationJSONError(w, http.StatusConflict, "file_changed", e.Error())
+		} else {
+			writeApplicationJSONError(w, http.StatusBadRequest, "workspace_failed", e.Error())
+		}
 		return
 	}
 	switch v.Action {

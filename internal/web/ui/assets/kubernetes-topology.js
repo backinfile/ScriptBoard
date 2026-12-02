@@ -292,68 +292,6 @@
     const services = new Set(graph.edges.filter(edge => edge.kind === "route" && pods.has(edge.to)).map(edge => edge.from));
     return new Set(graph.edges.filter(edge => direct.includes(edge) || pods.has(edge.from) || pods.has(edge.to) || edge.kind === "route" && services.has(edge.to)));
   }
-  function setupFullscreen(workbench, pane, button, cleanups) {
-    if (!button) return { toggle() {}, exit() {} };
-    let overlay = null, disposed = false;
-    const active = () => overlay?.open || document.fullscreenElement === workbench;
-    function sync() {
-      const expanded = active();
-      const label = expanded ? button.dataset.exitLabel : button.dataset.enterLabel;
-      workbench.toggleAttribute("data-kubernetes-fullscreen-active", expanded);
-      button.setAttribute("aria-label", label);
-      button.title = label;
-    }
-    function restoreOverlay() {
-      overlay.before(workbench);
-      overlay.remove();
-      overlay = null;
-      sync();
-      if (!pane.hidden && !disposed) button.focus({ preventScroll: true });
-    }
-    function exit() {
-      if (overlay) {
-        overlay.removeEventListener("close", restoreOverlay);
-        overlay.close();
-        restoreOverlay();
-      }
-      if (document.fullscreenElement === workbench) document.exitFullscreen().catch(() => {});
-    }
-    async function toggle() {
-      if (active()) { exit(); return; }
-      if (document.fullscreenEnabled && typeof workbench.requestFullscreen === "function") {
-        button.disabled = true;
-        try {
-          await workbench.requestFullscreen();
-          if (pane.hidden || disposed) exit();
-          else sync();
-          return;
-        } catch {
-          // Embedded monitors may need a viewport dialog instead of browser fullscreen.
-        } finally {
-          button.disabled = false;
-          if (active() && !pane.hidden && !disposed) button.focus({ preventScroll: true });
-        }
-      }
-      if (pane.hidden || disposed || !workbench.isConnected) return;
-      overlay = document.createElement("dialog");
-      overlay.className = "kubernetes-topology-fullscreen-dialog";
-      overlay.setAttribute("aria-label", button.dataset.enterLabel);
-      overlay.addEventListener("close", restoreOverlay, { once: true });
-      workbench.before(overlay);
-      overlay.append(workbench);
-      overlay.showModal();
-      sync();
-      button.focus({ preventScroll: true });
-    }
-    document.addEventListener("fullscreenchange", sync);
-    cleanups.push(() => {
-      disposed = true;
-      document.removeEventListener("fullscreenchange", sync);
-      exit();
-    });
-    return { toggle, exit };
-  }
-
   function setup(root, { renderIcons, openWorkload, showResource, closeDetails, cleanups, locale }) {
     const pane = root.querySelector("[data-kubernetes-topology-pane]");
     if (!pane) return null;
@@ -362,7 +300,7 @@
     const message = pane.querySelector("[data-kubernetes-topology-message]");
     const zoomValue = pane.querySelector("[data-kubernetes-zoom-value]");
     const fullscreenButton = pane.querySelector("[data-kubernetes-fullscreen]");
-    const fullscreen = setupFullscreen(pane.closest("[data-kubernetes-workbench]"), pane, fullscreenButton, cleanups);
+    const fullscreen = window.ScriptBoardFullscreen(pane.closest("[data-kubernetes-workbench]"), pane, fullscreenButton, cleanups);
     const words = labels[locale] || labels.en;
     const expanded = new Map();
     const camera = { x: 0, y: 0, zoom: 1, fit: "initial", height: 440 };

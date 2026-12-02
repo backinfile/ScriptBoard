@@ -29,6 +29,12 @@ func (c *Client) Workspace(ctx context.Context, token string, r remoteworkspace.
 		return nil, e
 	}
 	result, e := c.call(ctx, w)
+	if result.ErrorCode == "file_changed" {
+		return nil, remoteworkspace.ErrFileChanged
+	}
+	if result.ErrorCode == "workspace_failed" && result.Message != "" {
+		return nil, errors.New(result.Message)
+	}
 	return result.Workspace, e
 }
 func (c *Client) OpenWorkspaceRule(ctx context.Context, token, key, runID string) (net.Conn, error) {
@@ -72,7 +78,11 @@ func (s *Server) handleWorkspace(conn net.Conn, w wireRequest) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	fail := func(err error) {
-		writeWireResponse(conn, wireResponse{Status: statusError, Message: redactedErrorCause(err), ErrorCode: "workspace_failed"})
+		code := "workspace_failed"
+		if errors.Is(err, remoteworkspace.ErrFileChanged) {
+			code = "file_changed"
+		}
+		writeWireResponse(conn, wireResponse{Status: statusError, Message: redactedErrorCause(err), ErrorCode: code})
 	}
 	mode := domainAuthorizationCurrentPrivileged
 	if w.Workspace.Action == "db.link" || w.Workspace.Action == "db.save" || w.Workspace.Action == "db.delete" {

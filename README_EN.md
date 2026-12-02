@@ -17,11 +17,11 @@ ScriptBoard is built for personal servers, small-team utility hosts, and interna
 
 ## Remote workspace
 
-Open **Remote → Hosts**, add an SSH identity and a host, and use **Test** to confirm its fingerprint. Import OpenSSH configuration, save terminal splits, insert snippets, copy files between SFTP panes, or enable host monitoring and threshold alerts. Database connections support direct access or an SSH jump host for MySQL/MariaDB, Redis and PostgreSQL.
+Open **Remote → Hosts**, add an SSH identity and a host, and use **Test** to confirm its fingerprint. Import OpenSSH configuration, save terminal splits and insert snippets. SFTP supports two-pane copying, retries to the original destination and draft comparison when a file changes. Monitor multiple hosts on a shared percentage scale, enter fullscreen or mute alerts for an hour. MySQL/MariaDB, Redis and PostgreSQL support direct access or an SSH jump host.
 
 **Remote → Port forwarding** shows the actual listener. To bind a port on your device, run `scriptboard forward --url <rule URL> --listen 127.0.0.1:3307` and enter the ticket when prompted. Use `--ca` to trust a private CA for WSS. Server-side local and SOCKS rules listen on ScriptBoard. Reverse rules listen on the SSH host. To open forwarded sites in a browser, set `SCRIPTBOARD_FORWARD_BASE_URL` (for example `https://sites.example.net`) and route its wildcard subdomains to ScriptBoard. Local development can use `*.localhost`.
 
-The Web interface and CLI accept HTTP/WS or HTTPS/WSS. Databases and forwarded sites support plaintext or TLS as configured. Skipping certificate verification exposes the connection to man-in-the-middle attacks. On a managed installation, download an update from **Settings → Updates** and confirm the restart when it is ready.
+The Web interface and CLI accept HTTP/WS or HTTPS/WSS. Databases and forwarded sites support plaintext or TLS as configured. Skipping certificate verification exposes the connection to man-in-the-middle attacks. **Settings → System Maintenance → Application Updates** shows the last check result. Portable installations can check manually. Managed installations can also download in the background and restart on confirmation. Development builds do not check for releases.
 
 ## What it does
 

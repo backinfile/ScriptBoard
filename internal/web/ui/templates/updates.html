@@ -8,10 +8,10 @@
   <section class="settings-content">
       <header class="settings-section-heading"><div><h2>{{t .Locale "updates.title"}}</h2><p>{{t .Locale "updates.description"}}</p></div>
         <div class="settings-section-heading__actions">
-          <span class="status-chip" data-state="{{if .Snapshot.UpdateAvailable}}attention{{else}}enabled{{end}}"><span class="status-dot" aria-hidden="true"></span>{{if .Snapshot.UpdateAvailable}}{{t .Locale "updates.available"}}{{else if .Snapshot.LocalNewer}}{{t .Locale "updates.local_newer"}}{{else}}{{t .Locale "updates.current"}}{{end}}</span>
+          <span class="status-chip" data-state="{{if or (eq .Snapshot.CheckStatus "available") (eq .Snapshot.CheckStatus "check_failed")}}attention{{else if eq .Snapshot.CheckStatus "current"}}enabled{{else}}neutral{{end}}"><span class="status-dot" aria-hidden="true"></span>{{t .Locale (printf "updates.%s" .Snapshot.CheckStatus)}}</span>
           <div class="settings-section-heading__buttons">
             {{if .CanRestartService}}<form method="post" action="/settings/updates/restart" data-service-restart data-confirm="{{t .Locale "updates.restart_confirm"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button class="button" type="submit" name="confirm" value="yes" data-pending-label="{{t .Locale "updates.restarting"}}"><span data-lucide="rotate-cw" aria-hidden="true"></span>{{t .Locale "updates.restart_service"}}</button></form>{{end}}
-            <a class="button" href="/settings/updates?sources=1" aria-haspopup="dialog" data-update-source-open><span data-lucide="refresh-cw" aria-hidden="true"></span>{{t .Locale "updates.open_update"}}</a>
+            <a class="button" href="/settings/updates?sources=1" aria-haspopup="dialog" data-update-source-open><span data-lucide="refresh-cw" aria-hidden="true"></span>{{if .Snapshot.CanCheck}}{{t .Locale "updates.open_update"}}{{else}}{{t .Locale "updates.source"}}{{end}}</a>
           </div>
         </div>
       </header>
@@ -61,10 +61,10 @@
         <div><p>{{t .Locale "updates.source_kicker"}}</p><h2 id="update-source-title">{{t .Locale "updates.source_title"}}</h2><small id="update-source-description">{{t .Locale "updates.source_description"}}</small></div>
         <a class="icon-button icon-button--quiet" href="/settings/updates" aria-label="{{t .Locale "common.close"}}" data-update-source-close><span data-lucide="x" aria-hidden="true"></span></a>
       </header>
-      <form method="post" action="/settings/updates/check" data-async>
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <form {{if .Snapshot.CanCheck}}method="post" action="/settings/updates/check" data-async{{end}}>
+        {{if .Snapshot.CanCheck}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
         <div class="update-source-drawer__body">
-        <fieldset class="update-source-list">
+        <fieldset class="update-source-list" {{if not .Snapshot.CanCheck}}disabled{{end}}>
           <legend>{{t .Locale "updates.source_choose"}}</legend>
           {{range .Sources}}
           <label class="update-source-option">
@@ -76,7 +76,7 @@
         </fieldset>
         <aside class="update-source-trust"><span data-lucide="shield-check" aria-hidden="true"></span><p><strong>{{t .Locale "updates.source_trust_title"}}</strong><span>{{t .Locale "updates.source_trust_description"}}</span></p></aside>
         </div>
-        <footer><a class="button button--quiet" href="/settings/updates" data-update-source-close>{{t .Locale "common.cancel"}}</a><button class="button button--primary" type="submit" data-pending-label="{{t .Locale "updates.source_checking"}}"><span data-lucide="search" aria-hidden="true"></span>{{t .Locale "updates.source_check"}}</button></footer>
+        <footer><a class="button button--quiet" href="/settings/updates" data-update-source-close>{{t .Locale "common.close"}}</a>{{if .Snapshot.CanCheck}}<button class="button button--primary" type="submit" data-pending-label="{{t .Locale "updates.source_checking"}}"><span data-lucide="search" aria-hidden="true"></span>{{t .Locale "updates.source_check"}}</button>{{end}}</footer>
       </form>
     </aside>
   </div>

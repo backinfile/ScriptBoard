@@ -15,6 +15,8 @@ import (
 	"github.com/pkg/sftp"
 )
 
+var ErrFileChanged = errors.New("file changed since opening")
+
 type Entry struct {
 	Name, Path      string
 	Size, Modified  int64
@@ -23,6 +25,8 @@ type Entry struct {
 type transfer struct {
 	upload                        bool
 	mu                            sync.Mutex
+	commit                        *sync.Mutex
+	host                          string
 	owner, target, temp, expected string
 	conn                          *connection
 	client                        *sftp.Client
@@ -121,10 +125,16 @@ func (s *Service) fileAction(ctx context.Context, user string, r Request) (any, 
 			return nil, err
 		}
 		t.file = nil
+		// Compare and replace together so concurrent editor saves cannot both accept the same version.
+		t.commit.Lock()
+		defer t.commit.Unlock()
 		if t.expected != "" {
 			v, e := fileVersion(t.client, t.target)
+			if e != nil && !os.IsNotExist(e) {
+				return nil, e
+			}
 			if e != nil || v != t.expected {
-				return nil, errors.New("file changed since opening")
+				return nil, ErrFileChanged
 			}
 		}
 		_, e := t.client.Lstat(t.target)
@@ -210,6 +220,16 @@ func (s *Service) fileAction(ctx context.Context, user string, r Request) (any, 
 		}
 		key := id()
 		s.mu.Lock()
+		if t.upload {
+			t.host = r.HostID
+			t.commit = new(sync.Mutex)
+			for _, pending := range s.files {
+				if pending.upload && pending.host == t.host && pending.target == t.target {
+					t.commit = pending.commit
+					break
+				}
+			}
+		}
 		s.files[key] = t
 		s.mu.Unlock()
 		keep = true

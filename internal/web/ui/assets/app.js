@@ -7371,7 +7371,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     if (!root || !host || !drawer) return;
     let opener = null;
     let focusTimer = 0;
-    const focusTarget = () => drawer.querySelector("input[name='source_id']:checked") || drawer;
+    const focusTarget = () => drawer.querySelector("input[name='source_id']:checked:enabled") || drawer;
     const clearFocusTimer = () => {
       if (focusTimer) window.clearTimeout(focusTimer);
       focusTimer = 0;

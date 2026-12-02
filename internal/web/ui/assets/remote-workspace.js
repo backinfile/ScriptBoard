@@ -21,16 +21,21 @@ export function mountWorkspace(root) {
   const content = get(".rw-content"),
     status = get(".rw-status");
   const abort = new AbortController();
+  let action = 0;
+  let renderedHost, renderedTab;
   const message = (v) => {
     if (root.isConnected) status.textContent = v || "";
   };
   const handle =
     (fn) =>
     async (...args) => {
+      const ticket = ++action;
+      message("");
       try {
         await fn(...args);
       } catch (e) {
-        if (e.name !== "AbortError") message(e.message);
+        if (ticket === action && state.alive && e.name !== "AbortError")
+          message(e.message);
       }
     };
   const el = (tag, text, cls) => {
@@ -79,12 +84,20 @@ export function mountWorkspace(root) {
       body: JSON.stringify(data),
       signal,
     });
-    if (!res.ok)
-      throw Error(
-        (await res.text()).replace(/<[^>]+>/g, "").slice(0, 350) ||
-          res.statusText,
-      );
-    if (!res.headers.get("content-type")?.includes("json"))
+    const json = res.headers.get("content-type")?.includes("json");
+    if (!res.ok) {
+      const payload = json ? await res.json() : {};
+      const code = payload.error?.code;
+      const reason =
+        code === "file_changed"
+          ? t("文件已被修改", "File changed since opening")
+          : payload.error?.message || res.statusText || String(res.status);
+      const name = state.catalog.Hosts.find((h) => h.ID === data.HostID)?.Name;
+      throw Object.assign(Error(name ? name + " · " + reason : reason), {
+        code,
+      });
+    }
+    if (!json)
       throw Error(t("请重新验证身份后重试", "Reauthenticate and try again"));
     return res.json();
   }
@@ -219,7 +232,7 @@ export function mountWorkspace(root) {
     const out = get(".rw-hosts");
     out.replaceChildren();
     const query = search.value.toLowerCase();
-    let hosts = state.catalog.Hosts.filter(
+    const hosts = state.catalog.Hosts.filter(
       (h) =>
         (filter !== "favorite" || h.Favorite) &&
         (filter !== "recent" || h.Seen) &&
@@ -228,39 +241,47 @@ export function mountWorkspace(root) {
           .toLowerCase()
           .includes(query),
     );
-    if (filter === "recent") hosts = hosts.sort((a, b) => b.Seen - a.Seen);
-    let group;
+    // The catalog sorts favorites first, so a folder can span several runs.
+    const recent = filter === "recent";
+    if (recent) hosts.sort((a, b) => b.Seen - a.Seen);
+    const groups = new Map();
     for (const h of hosts) {
-      const label =
-        filter === "recent"
-          ? t("最近连接", "Recent")
-          : h.Folder || t("未分组", "Ungrouped");
-      if (group !== label) {
-        out.append(el("h3", label));
-        group = label;
-      }
-      const b = button(
-        "",
-        async () => {
-          state.host = h.ID;
-          await pref("selected-host", h.ID);
-          render();
-        },
-        "rw-host",
-      );
-      b.setAttribute("aria-current", String(h.ID === state.host));
-      b.append(
-        el("strong", h.Name),
+      const key = recent ? "" : h.Folder;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(h);
+    }
+    for (const [folder, members] of groups) {
+      out.append(
         el(
-          "small",
-          h.Login +
-            "@" +
-            h.Address +
-            (h.Disabled ? " · " + t("停用", "Disabled") : ""),
+          "h3",
+          recent ? t("最近连接", "Recent") : folder || t("未分组", "Ungrouped"),
         ),
       );
-      out.append(b);
+      for (const h of members) out.append(hostButton(h));
     }
+  }
+  function hostButton(h) {
+    const b = button(
+      "",
+      async () => {
+        state.host = h.ID;
+        await pref("selected-host", h.ID);
+        render();
+      },
+      "rw-host",
+    );
+    b.setAttribute("aria-current", String(h.ID === state.host));
+    b.append(
+      el("strong", h.Name),
+      el(
+        "small",
+        h.Login +
+          "@" +
+          h.Address +
+          (h.Disabled ? " · " + t("停用", "Disabled") : ""),
+      ),
+    );
+    return b;
   }
   async function identity() {
     let selected;
@@ -352,6 +373,7 @@ export function mountWorkspace(root) {
     }
   }
   async function verify(h) {
+    const ticket = action;
     const fp = await api("host.fingerprint", { HostID: h.ID });
     if (fp !== h.Fingerprint) {
       if (
@@ -367,7 +389,8 @@ export function mountWorkspace(root) {
       await refresh();
     }
     await api("host.test", { HostID: h.ID });
-    message(t("SSH 连接成功", "SSH connection succeeded"));
+    if (ticket === action && state.host === h.ID && state.alive)
+      message(h.Name + " · " + t("SSH 连接成功", "SSH connection succeeded"));
   }
   async function importConfig() {
     const data = await dialog(
@@ -430,6 +453,11 @@ export function mountWorkspace(root) {
   );
   function render() {
     if (!state.alive) return;
+    if (renderedHost !== state.host || renderedTab !== state.tab) {
+      message("");
+      renderedHost = state.host;
+      renderedTab = state.tab;
+    }
     cleanupView();
     cleanupView = () => {};
     state.generation++;
@@ -498,9 +526,14 @@ export function mountWorkspace(root) {
     }
     desk.show(state.tab === "terminal");
     const v = state.generation;
-    if (state.tab === "files" && h) handle(() => fileBrowser(ui, h.ID, v))();
+    const reportLoadError = (error) => {
+      if (state.alive && state.generation === v && error.name !== "AbortError")
+        message(error.message);
+    };
+    if (state.tab === "files" && h)
+      fileBrowser(ui, h.ID, v).catch(reportLoadError);
     if (state.tab === "forward") cleanupView = connections(ui, v);
-    if (state.tab === "database") handle(() => databases(ui, v))();
+    if (state.tab === "database") databases(ui, v).catch(reportLoadError);
     if (state.tab === "monitor") cleanupView = monitor(ui, v);
     if (state.tab === "terminal") desk.toolbar();
   }

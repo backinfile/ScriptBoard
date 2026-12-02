@@ -2253,6 +2253,8 @@ var webMessages = map[string]localizedMessage{
 	"updates.description":                           {"确认当前版本是否需要更新，并在安装前完成验证。", "See whether this version needs an update and verify it before installation."},
 	"updates.available":                             {"有可用更新", "Update available"},
 	"updates.current":                               {"已是最新版本", "Up to date"},
+	"updates.development":                           {"开发构建", "Development build"},
+	"updates.unchecked":                             {"尚未检查", "Not checked yet"},
 	"updates.local_newer":                           {"本地版本较新", "Local build is newer"},
 	"updates.installed":                             {"当前版本", "Installed release"},
 	"updates.built_at":                              {"构建时间", "Built"},

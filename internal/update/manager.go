@@ -40,6 +40,8 @@ type ManagerConfig struct {
 	Build              *buildinfo.Info
 }
 
+var ErrDevelopmentCheck = errors.New("development builds do not check for updates")
+
 type Snapshot struct {
 	Preparation      Preparation    `json:"preparation"`
 	Build            buildinfo.Info `json:"build"`
@@ -48,6 +50,8 @@ type Snapshot struct {
 	CanApply         bool           `json:"can_apply"`
 	Capability       string         `json:"capability"`
 	CheckEnabled     bool           `json:"check_enabled"`
+	CanCheck         bool           `json:"can_check"`
+	CheckStatus      string         `json:"check_status"`
 	CheckedAt        time.Time      `json:"checked_at"`
 	NextCheckAt      time.Time      `json:"next_check_at"`
 	ReleaseURL       string         `json:"release_url"`
@@ -159,7 +163,7 @@ func (manager *Manager) CheckFrom(ctx context.Context, force bool, requestedSour
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	if !manager.build.ValidRelease() {
-		return manager.snapshotLocked(), errors.New("development builds do not check for updates")
+		return manager.snapshotLocked(), ErrDevelopmentCheck
 	}
 	sourceID := manager.selectedSource
 	if requestedSource != "" {
@@ -498,12 +502,21 @@ func copyExecutableAtomic(source, target string) error {
 }
 
 func (manager *Manager) snapshotLocked() Snapshot {
-	snapshot := Snapshot{Preparation: manager.downloadProgress(), Build: manager.build, CheckEnabled: manager.checkEnabled, InstallMode: "portable", SourceID: manager.selectedSource}
+	canCheck := manager.build.ValidRelease()
+	snapshot := Snapshot{Preparation: manager.downloadProgress(), Build: manager.build, CanCheck: canCheck, CheckEnabled: canCheck && manager.checkEnabled, InstallMode: "portable", SourceID: manager.selectedSource}
 	snapshot.LastError = manager.lastError
-	if !manager.build.ValidRelease() {
+	if active, err := LoadActive(manager.stateRoot); err == nil {
+		if operation, err := LoadOperation(manager.stateRoot, active.OperationID); err == nil {
+			snapshot.Operation = &operation
+		}
+	}
+	if !canCheck {
 		snapshot.InstallMode = "development"
 		snapshot.Capability = "Development builds do not participate in updates."
-	} else if manager.managedService != nil {
+		snapshot.CheckStatus = "development"
+		return snapshot
+	}
+	if manager.managedService != nil {
 		snapshot.InstallMode = "managed-service"
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		err := manager.managedService.Verify(ctx)
@@ -540,10 +553,18 @@ func (manager *Manager) snapshotLocked() Snapshot {
 	if snapshot.CheckEnabled && !snapshot.CheckedAt.IsZero() {
 		snapshot.NextCheckAt = snapshot.CheckedAt.Add(manager.checkInterval)
 	}
-	if active, err := LoadActive(manager.stateRoot); err == nil {
-		if operation, err := LoadOperation(manager.stateRoot, active.OperationID); err == nil {
-			snapshot.Operation = &operation
-		}
+	// An absent manifest or a failed check cannot establish that this build is current.
+	switch {
+	case snapshot.LastError != "":
+		snapshot.CheckStatus = "check_failed"
+	case snapshot.Latest == nil:
+		snapshot.CheckStatus = "unchecked"
+	case snapshot.UpdateAvailable:
+		snapshot.CheckStatus = "available"
+	case snapshot.LocalNewer:
+		snapshot.CheckStatus = "local_newer"
+	default:
+		snapshot.CheckStatus = "current"
 	}
 	return snapshot
 }

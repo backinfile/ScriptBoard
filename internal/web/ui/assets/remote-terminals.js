@@ -62,10 +62,13 @@ export function terminals(ui, node) {
   });
   function persist() {
     const value = layout();
+    const generation = state.generation;
     persistQueue = persistQueue
       .catch(() => {})
       .then(() => state.alive && pref("current-layout", value));
-    persistQueue.catch((e) => message(e.message));
+    persistQueue.catch((e) => {
+      if (state.alive && generation === state.generation) message(e.message);
+    });
   }
   function paint() {
     tabs.replaceChildren();
