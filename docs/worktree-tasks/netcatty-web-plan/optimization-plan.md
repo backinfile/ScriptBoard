@@ -94,7 +94,7 @@ Netcatty 和两个官方插件的代码、截图及资源用于行为对照。Sc
 ### 受管安装的改动与验收
 
 1. **拆开启动依赖。** 分别对当前 Broker 和 Runner 执行 `go list -deps`，两者都包含 `scriptboard/internal/web`。将各自的启动装配移出共用包，共享必需的配置和状态目录逻辑。再用同一命令检查依赖，单独测量此次改动的内存收益。[启动装配](../../../internal/bootstrap/)
-2. **补上空闲退出。** Linux 已有 systemd socket，Windows 已有按需服务和命名管道。当前 Runner 启动后一直等待服务停止。建议从接收连接时开始记录占用，覆盖握手、执行、输出排空、退出状态回传和资源清理。最后一项完成后才开始计时。现有 `Server.Close` 会终止活动进程，空闲回收应在确认排空后正常退出。[Runner 启动](../../../internal/bootstrap/runner.go) · [任务连接与收尾](../../../internal/runnerhost/host.go)
+2. **补上空闲退出。** Linux 已有 systemd socket，Windows 已有按需服务和命名管道。当前 Runner 启动后一直等待服务停止。建议从接收连接时开始记录占用，覆盖握手、执行、输出排空、退出状态回传和资源清理。最后一项完成后才开始计时。现有 `Server.Close` 会终止活动进程，空闲回收应在确认排空后正常退出。[Runner 启动](../../../internal/bootstrap/runner/runner.go) · [任务连接与收尾](../../../internal/runnerhost/host.go)
 3. **验证退出临界点。** 在退出前后分别提交计划任务，按 Run ID 核对每项任务只执行一次、末行输出完整、退出码正确。Linux 验证 socket 在进程退出时仍接收请求；Windows 验证停止中的服务可完成退出并重新提供管道。仅在确认请求尚未提交时重试启动。同期保持一个 SSH 终端和一次 SFTP 传输，检查两者在 Runner 退出和唤起期间的连续性。[受管连接装配](../../../internal/bootstrap/web.go) · [Linux 服务](../../../internal/platformservice/service_unix.go) · [Windows 服务](../../../internal/platformservice/service_windows.go)
 
 ### 如何衡量收益
@@ -119,9 +119,9 @@ Netcatty 和两个官方插件的代码、截图及资源用于行为对照。Sc
 
 登录会触发 Argon2 密码校验，其临时内存归还给操作系统的时间会影响短时 PSS。因此登录后的对照采用 GC 后的活跃堆。线上收益需在相同访问和监控负载下复核。
 
-1. **先拆 Broker 的启动依赖。** 两个命令共用的 `bootstrap` 包导入了 Web，使 Broker 也执行页面初始化。把 Broker 启动装配独立成包，共享安装目录识别逻辑。对照构建的 `go list -deps` 已不包含 `internal/web`，原有凭据、授权、审计和后台工作继续由 Broker 处理。[Web 装配](../../../internal/bootstrap/web.go) · [Broker 装配](../../../internal/bootstrap/broker.go)
+1. **先拆 Broker 的启动依赖。** 两个命令共用的 `bootstrap` 包导入了 Web，使 Broker 也执行页面初始化。把 Broker 启动装配独立成包，共享安装目录识别逻辑。对照构建的 `go list -deps` 已不包含 `internal/web`，原有凭据、授权、审计和后台工作继续由 Broker 处理。[Web 装配](../../../internal/bootstrap/web.go) · [Broker 装配](../../../internal/bootstrap/broker/broker.go)
 2. **Web 按页面解析模板。** 当前启动时解析 65 个不同的页面模板，每次还要解析公共片段。对照版本用 `sync.OnceValue` 在首次访问时解析并复用结果。正式改动可用构建测试逐一解析全部模板，并测登录、主机页和较大页面的首次请求延迟。用户访问过的模板会保留，长期节省量取决于实际打开的页面。[模板装配](../../../internal/web/app.go)
 3. **静态资源在构建时打包。** 当前启动时拼接主 CSS、JS，并把多个资源再拼接一次计算版本摘要。实验将八个资源字符串和同内容的摘要在编译前生成，额外减少约 1.5 MiB 活跃堆。实现时应让常规构建也产出一致的字节与缓存版本。[资源构建与响应](../../../internal/web/app.go)
 4. **高输出 SSH 终端用环形回放缓冲。** 当前滚动窗口满后，每写入新数据都会复制最近的 256 KiB。在 Linux 写入微基准中，每次按 4 KiB 写入 1 MiB，三次取每次平均。现实现累计分配 110.31 MiB，保留相同回放窗口的环形原型分配 1.13 MiB，留存内容和起始偏移一致。该收益发生在持续输出期间。正式改动须验证跨回绕读取、刷新续接和已断开会话的清理。[终端回放](../../../internal/remoteworkspace/ssh.go)
 
-Web 和 Broker 的主 SQLite 连接池均已限制为一个连接。现场数据库文件映射的 PSS 在两个进程中各约 0.02 MiB，但 SQLite 的缓存也可能落在匿名内存中。现有证据支持优先处理页面依赖和缓冲复制；后台采样、数据库缓存与 SFTP 分块可在对应负载出现时单独剖析。[Web 数据库](../../../internal/store/sqlite/sqlite.go) · [Broker 数据库](../../../internal/bootstrap/broker.go)
+Web 和 Broker 的主 SQLite 连接池均已限制为一个连接。现场数据库文件映射的 PSS 在两个进程中各约 0.02 MiB，但 SQLite 的缓存也可能落在匿名内存中。现有证据支持优先处理页面依赖和缓冲复制；后台采样、数据库缓存与 SFTP 分块可在对应负载出现时单独剖析。[Web 数据库](../../../internal/store/sqlite/sqlite.go) · [Broker 数据库](../../../internal/bootstrap/broker/broker.go)

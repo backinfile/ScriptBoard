@@ -584,3 +584,15 @@ func contains(values []string, target string) bool {
 	}
 	return false
 }
+
+// OptionalRoot validates a managed installation and returns its installation directory.
+func OptionalRoot(stateRoot string) (string, error) {
+	metadata, managed, err := DetectOptional(stateRoot)
+	if err != nil {
+		return "", fmt.Errorf("detect managed installation: %w", err)
+	}
+	if !managed {
+		return "", nil
+	}
+	return metadata.InstallRoot, nil
+}

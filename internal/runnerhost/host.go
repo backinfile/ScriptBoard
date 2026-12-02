@@ -28,6 +28,7 @@ const (
 )
 
 type launchEnvelope struct {
+	Prepare bool                     `json:"prepare,omitempty"`
 	Key     string                   `json:"key"`
 	Request runmanager.LaunchRequest `json:"request"`
 }
@@ -44,6 +45,7 @@ type exitFrame struct {
 }
 
 type ServerOptions struct {
+	IdleTimeout    time.Duration
 	Memory         resourcelimits.Memory
 	Listener       net.Listener
 	VerifyPeer     func(net.Conn) error
@@ -52,15 +54,20 @@ type ServerOptions struct {
 }
 
 type Server struct {
-	listener    net.Listener
-	verifyPeer  func(net.Conn) error
-	launcher    runmanager.ProcessLauncher
-	maximum     int
-	mu          sync.Mutex
-	active      map[string]runmanager.ManagedProcess
-	done        chan struct{}
-	closeOnce   sync.Once
-	connections sync.WaitGroup
+	listener     net.Listener
+	verifyPeer   func(net.Conn) error
+	launcher     runmanager.ProcessLauncher
+	maximum      int
+	mu           sync.Mutex
+	active       map[string]runmanager.ManagedProcess
+	done         chan struct{}
+	idleTimeout  time.Duration
+	idleDeadline time.Time
+	idleTimer    *time.Timer
+	clients      int
+	drained      chan struct{}
+	started      bool
+	connections  sync.WaitGroup
 }
 
 func NewServer(options ServerOptions) (*Server, error) {
@@ -77,11 +84,66 @@ func NewServer(options ServerOptions) (*Server, error) {
 	}
 	return &Server{
 		listener: options.Listener, verifyPeer: verify, launcher: runmanager.NewLocalProcessLauncher(options.ExecutorChains, options.Memory),
-		maximum: maximum, active: make(map[string]runmanager.ManagedProcess), done: make(chan struct{}),
+		idleTimeout: options.IdleTimeout, drained: make(chan struct{}), maximum: maximum, active: make(map[string]runmanager.ManagedProcess), done: make(chan struct{}),
 	}, nil
 }
 
-func (server *Server) Start() { go server.accept() }
+func (server *Server) Start() {
+	server.mu.Lock()
+	if server.started {
+		server.mu.Unlock()
+		return
+	}
+	server.started = true
+	server.armIdleLocked()
+	server.mu.Unlock()
+	go func() {
+		server.accept()
+		// Accept has stopped registering clients, so every admitted handler is included.
+		server.connections.Wait()
+		close(server.drained)
+	}()
+}
+
+func (server *Server) Drained() <-chan struct{} { return server.drained }
+
+func (server *Server) armIdleLocked() {
+	if server.idleTimeout <= 0 {
+		return
+	}
+	select {
+	case <-server.done:
+		return
+	default:
+	}
+	server.idleDeadline = time.Now().Add(server.idleTimeout)
+	if server.idleTimer == nil {
+		server.idleTimer = time.AfterFunc(server.idleTimeout, server.expireIdle)
+	} else {
+		server.idleTimer.Reset(server.idleTimeout)
+	}
+}
+
+func (server *Server) expireIdle() {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.clients == 0 && !time.Now().Before(server.idleDeadline) {
+		server.stopAcceptingLocked()
+	}
+}
+
+func (server *Server) stopAcceptingLocked() {
+	select {
+	case <-server.done:
+		return
+	default:
+	}
+	close(server.done)
+	if server.idleTimer != nil {
+		server.idleTimer.Stop()
+	}
+	_ = server.listener.Close()
+}
 
 func (server *Server) accept() {
 	for {
@@ -94,8 +156,29 @@ func (server *Server) accept() {
 				continue
 			}
 		}
-		server.connections.Add(1)
-		go func() { defer server.connections.Done(); server.serve(connection) }()
+		server.mu.Lock()
+		select {
+		case <-server.done:
+			server.mu.Unlock()
+			_ = connection.Close()
+			return
+		default:
+		}
+		server.clients++
+		if server.idleTimer != nil {
+			server.idleTimer.Stop()
+		}
+		server.mu.Unlock()
+		server.connections.Go(func() {
+			// Count the whole connection, including handshake, final output and child cleanup.
+			server.serve(connection)
+			server.mu.Lock()
+			server.clients--
+			if server.clients == 0 {
+				server.armIdleLocked()
+			}
+			server.mu.Unlock()
+		})
 	}
 }
 
@@ -107,7 +190,15 @@ func (server *Server) serve(connection net.Conn) {
 	_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
 	reader := bufio.NewReaderSize(connection, 32<<10)
 	var envelope launchEnvelope
-	if err := readJSONLine(reader, &envelope); err != nil || strings.TrimSpace(envelope.Key) == "" ||
+	err := readJSONLine(reader, &envelope)
+	if err == nil && envelope.Prepare {
+		if err = json.NewEncoder(connection).Encode(launchResponse{OK: true}); err != nil {
+			return
+		}
+		envelope = launchEnvelope{}
+		err = readJSONLine(reader, &envelope)
+	}
+	if err != nil || strings.TrimSpace(envelope.Key) == "" ||
 		strings.TrimSpace(envelope.Key) != strings.TrimSpace(envelope.Request.RunID) {
 		_ = json.NewEncoder(connection).Encode(launchResponse{Error: "invalid Runner Host request"})
 		return
@@ -130,6 +221,15 @@ func (server *Server) serve(connection net.Conn) {
 	server.active[envelope.Key] = process
 	server.mu.Unlock()
 	defer server.remove(envelope.Key, process)
+	// Service shutdown may have arrived while the launcher was creating the child.
+	select {
+	case <-server.done:
+		_ = process.Terminate(true)
+		_ = process.Wait()
+		_ = process.Close()
+		return
+	default:
+	}
 	_ = connection.SetDeadline(time.Time{})
 	if err := json.NewEncoder(connection).Encode(launchResponse{OK: true, Executor: executor}); err != nil {
 		_ = process.Terminate(true)
@@ -207,8 +307,12 @@ func (server *Server) remove(key string, process runmanager.ManagedProcess) {
 }
 
 func (server *Server) Close(ctx context.Context) error {
-	server.closeOnce.Do(func() { close(server.done); _ = server.listener.Close() })
 	server.mu.Lock()
+	server.stopAcceptingLocked()
+	if !server.started {
+		server.started = true
+		close(server.drained)
+	}
 	processes := make([]runmanager.ManagedProcess, 0, len(server.active))
 	for _, process := range server.active {
 		if process != nil {
@@ -219,10 +323,8 @@ func (server *Server) Close(ctx context.Context) error {
 	for _, process := range processes {
 		_ = process.Terminate(true)
 	}
-	wait := make(chan struct{})
-	go func() { server.connections.Wait(); close(wait) }()
 	select {
-	case <-wait:
+	case <-server.drained:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -253,7 +355,7 @@ func (launcher *ClientLauncher) Launch(ctx context.Context, request runmanager.L
 	if launcher == nil || launcher.dial == nil {
 		return nil, "", errors.New("Runner Host dialer is unavailable")
 	}
-	connection, err := launcher.dial(ctx)
+	connection, err := launcher.readyConnection(ctx)
 	if err != nil {
 		return nil, "", fmt.Errorf("connect Runner Host: %w", err)
 	}
@@ -274,6 +376,42 @@ func (launcher *ClientLauncher) Launch(ctx context.Context, request runmanager.L
 	}
 	_ = connection.SetDeadline(time.Time{})
 	return newRemoteProcess(connection, reader), response.Executor, nil
+}
+
+// An idle Runner can disappear after a successful dial. Negotiate before sending
+// any Run ID or launch request. A failed acknowledgement after submission is final.
+func (launcher *ClientLauncher) readyConnection(ctx context.Context) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	for {
+		conn, err := launcher.dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_ = conn.SetDeadline(deadline)
+		_, err = io.WriteString(conn, "{\"prepare\":true}\n")
+		var response launchResponse
+		if err == nil {
+			err = readJSONLine(bufio.NewReader(conn), &response)
+		}
+		if err == nil && response.OK {
+			return conn, nil
+		}
+		_ = conn.Close()
+		if err == nil {
+			// Older Runners reject the probe before starting a task.
+			if response.Error == "invalid Runner Host request" {
+				return launcher.dial(ctx)
+			}
+			return nil, fmt.Errorf("Runner readiness rejected: %s", response.Error)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func readJSONLine(reader *bufio.Reader, target any) error {

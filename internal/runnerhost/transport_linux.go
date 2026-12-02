@@ -80,7 +80,7 @@ func Listen(options TransportOptions) (*Transport, error) {
 		}
 		return nil
 	}
-	return &Transport{Listener: listener, Endpoint: endpoint, VerifyPeer: verify, cleanup: cleanup}, nil
+	return &Transport{Listener: listener, SocketActivated: activated, Endpoint: endpoint, VerifyPeer: verify, cleanup: cleanup}, nil
 }
 
 func listenRunnerUnix(endpoint string) (net.Listener, error) {

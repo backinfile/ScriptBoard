@@ -44,7 +44,7 @@ func RunWeb(runContext context.Context, arguments []string, getenv func(string) 
 	if err != nil {
 		return err
 	}
-	installRoot, err := applicationInstallRoot(loaded.StateRoot)
+	installRoot, err := installation.OptionalRoot(loaded.StateRoot)
 	if err != nil {
 		return err
 	}
@@ -218,11 +218,12 @@ func connectOnDemandHost(ctx context.Context, start func(context.Context) error,
 	// SCM/systemd may report Running before the host has bound its IPC endpoint.
 	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := start(readyCtx); err != nil {
-		return nil, fmt.Errorf("start %s on demand: %w", label, err)
-	}
 	var lastErr error
 	for {
+		// A retiring service may still report Running until its pipe disappears.
+		if err := start(readyCtx); err != nil {
+			return nil, fmt.Errorf("start %s on demand: %w", label, err)
+		}
 		attemptCtx, cancelAttempt := context.WithTimeout(readyCtx, 250*time.Millisecond)
 		connection, err := dial(attemptCtx)
 		cancelAttempt()
@@ -265,17 +266,6 @@ func validateNetworkConfiguration(address, certificate, key string) error {
 		}
 	}
 	return nil
-}
-
-func applicationInstallRoot(stateRoot string) (string, error) {
-	metadata, managed, err := installation.DetectOptional(stateRoot)
-	if err != nil {
-		return "", fmt.Errorf("detect managed installation: %w", err)
-	}
-	if !managed {
-		return "", nil
-	}
-	return metadata.InstallRoot, nil
 }
 
 func canRestartManagedService(stateRoot, configPath string) bool {

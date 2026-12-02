@@ -1,4 +1,4 @@
-package bootstrap
+package broker
 
 import (
 	"context"
@@ -27,6 +27,7 @@ import (
 	"scriptboard/internal/gitproject"
 	"scriptboard/internal/hostfiles"
 	"scriptboard/internal/hostsecurity"
+	"scriptboard/internal/installation"
 	"scriptboard/internal/mfa"
 	"scriptboard/internal/mysqlmanager"
 	"scriptboard/internal/passkey"
@@ -182,7 +183,7 @@ func RunBroker(ctx context.Context, arguments []string, getenv func(string) stri
 	}
 	protectedPaths := []string{absolute, filepath.Dir(vault.KeyPath()), filepath.Dir(executable)}
 	if !*developmentCurrentUser {
-		installRoot, err := applicationInstallRoot(absolute)
+		installRoot, err := installation.OptionalRoot(absolute)
 		if err != nil {
 			return err
 		}

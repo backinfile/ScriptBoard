@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"scriptboard/internal/config"
 )
@@ -353,4 +354,27 @@ func writeEmptyConfig(t *testing.T) string {
 		t.Fatalf("write config: %v", err)
 	}
 	return configPath
+}
+
+func TestRunnerIdleTimeoutConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		want    time.Duration
+		invalid bool
+	}{
+		{"", 5 * time.Minute, false}, {"750ms", 750 * time.Millisecond, false}, {"0s", 0, false}, {"-1s", 0, true},
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		body := "{}\n"
+		if tc.value != "" {
+			body = "runner_idle_timeout: " + tc.value + "\n"
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load([]string{"--config", path}, func(string) string { return "" })
+		if (err != nil) != tc.invalid || (!tc.invalid && c.RunnerIdleTimeout != tc.want) {
+			t.Errorf("%q: %v %v", tc.value, c.RunnerIdleTimeout, err)
+		}
+	}
 }

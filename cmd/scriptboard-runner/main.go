@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"scriptboard/internal/bootstrap"
+	"scriptboard/internal/bootstrap/runner"
 	"scriptboard/internal/secretredaction"
 	"scriptboard/internal/shutdownsignal"
 )
@@ -31,9 +31,9 @@ func run(arguments []string) error {
 }
 
 func runContext(ctx context.Context, arguments []string) error {
-	return bootstrap.RunRunner(ctx, arguments, os.Getenv)
+	return runner.RunRunner(ctx, arguments, os.Getenv)
 }
 
 func runnerConfigArguments(configPath, stateRoot string) []string {
-	return bootstrap.RunnerConfigArguments(configPath, stateRoot)
+	return runner.RunnerConfigArguments(configPath, stateRoot)
 }

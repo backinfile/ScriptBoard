@@ -1,11 +1,13 @@
-package bootstrap
+package runner
 
 import (
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"runtime"
 	"strings"
+	"time"
 
 	"scriptboard/internal/config"
 	"scriptboard/internal/platformservice"
@@ -58,13 +60,22 @@ func RunRunner(ctx context.Context, arguments []string, getenv func(string) stri
 		return err
 	}
 	defer transport.Close()
-	server, err := runnerhost.NewServer(runnerhost.ServerOptions{Memory: loaded.Memory, Listener: transport.Listener, VerifyPeer: transport.VerifyPeer, ExecutorChains: loaded.ExecutorChains, Maximum: *maximum})
+	// Manual development listeners have no service manager to wake them.
+	var idleTimeout time.Duration
+	if transport.SocketActivated || (runtime.GOOS == "windows" && !*developmentCurrentUser) {
+		idleTimeout = loaded.RunnerIdleTimeout
+	}
+	server, err := runnerhost.NewServer(runnerhost.ServerOptions{Memory: loaded.Memory, Listener: transport.Listener, VerifyPeer: transport.VerifyPeer, ExecutorChains: loaded.ExecutorChains, Maximum: *maximum, IdleTimeout: idleTimeout})
 	if err != nil {
 		return err
 	}
 	server.Start()
-	<-ctx.Done()
-	return server.Close(context.Background())
+	select {
+	case <-ctx.Done():
+		return server.Close(context.Background())
+	case <-server.Drained():
+		return nil
+	}
 }
 
 func RunnerConfigArguments(configPath, stateRoot string) []string {

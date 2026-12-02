@@ -7,3 +7,8 @@
 
 # Keep the approved workflow preview byte-identical to its freeze manifest.
 /docs/previews/workflow-platform.html -text
+
+# Embed identical bundle bytes across platforms.
+/internal/web/bundles/* text eol=lf linguist-generated=true
+/internal/web/ui/assets/**/*.js text eol=lf
+/internal/web/ui/assets/**/*.css text eol=lf

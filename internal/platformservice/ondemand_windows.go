@@ -4,6 +4,7 @@ package platformservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,27 +33,25 @@ func ensureWindowsServiceRunning(ctx context.Context, name string) error {
 	}
 	service := &mgr.Service{Name: name, Handle: serviceHandle}
 	defer service.Close()
-	status, err := service.Query()
-	if err != nil {
-		return err
-	}
-	if status.State == svc.Stopped {
-		if err := service.Start(); err != nil {
-			return err
-		}
-	}
+	started := false
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		status, err = service.Query()
+		status, err := service.Query()
 		if err != nil {
 			return err
 		}
-		if status.State == svc.Running {
+		switch status.State {
+		case svc.Running:
 			return nil
-		}
-		if status.State == svc.Stopped {
-			return fmt.Errorf("Windows service %s stopped during demand start", name)
+		case svc.Stopped:
+			if started {
+				return fmt.Errorf("Windows service %s stopped during demand start", name)
+			}
+			if err := service.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+				return err
+			}
+			started = true
 		}
 		select {
 		case <-ctx.Done():

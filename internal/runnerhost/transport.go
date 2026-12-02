@@ -15,6 +15,7 @@ type TransportOptions struct {
 }
 
 type Transport struct {
+	SocketActivated bool
 	net.Listener
 	Endpoint   string
 	VerifyPeer func(net.Conn) error

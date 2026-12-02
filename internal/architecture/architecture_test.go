@@ -3,6 +3,7 @@ package architecture
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -115,7 +116,11 @@ func TestRuntimeCommandsDelegateCompositionToBootstrap(t *testing.T) {
 			t.Fatal(err)
 		}
 		content := string(body)
-		if !strings.Contains(content, `"scriptboard/internal/bootstrap"`) {
+		bootstrapPackage := "scriptboard/internal/bootstrap"
+		if command != "scriptboard" {
+			bootstrapPackage += "/" + strings.TrimPrefix(command, "scriptboard-")
+		}
+		if !strings.Contains(content, `"`+bootstrapPackage+`"`) {
 			t.Errorf("%s main does not delegate to bootstrap", command)
 		}
 		forbiddenImports := []string{
@@ -129,6 +134,20 @@ func TestRuntimeCommandsDelegateCompositionToBootstrap(t *testing.T) {
 			if strings.Contains(content, forbidden) {
 				t.Errorf("%s main composes runtime dependency %q", command, forbidden)
 			}
+		}
+	}
+}
+
+func TestAuxiliaryCommandsExcludeWeb(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "./cmd/scriptboard-broker", "./cmd/scriptboard-runner")
+	cmd.Dir = repositoryRoot(t)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range strings.Fields(string(out)) {
+		if pkg == "scriptboard/internal/web" {
+			t.Fatal("auxiliary command imports Web pages")
 		}
 	}
 }

@@ -216,6 +216,8 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 你还是继续分析，怎么降低web和broker的内存占用吧
 
+> 按计划 全部实现吧
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -250,3 +252,11 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 botyun 的原受管实例已升级到 `60f08cb`。ScriptBoard 在 TCP 41888 直接提供 HTTPS，公网 Chrome 已打开登录页。原帐号和运行记录保留，现有 Nginx 路由继续使用原配置。
 
 后续[受管部署优化方案](optimization-plan.md#部署模式与空闲内存提案)记录了 Runner 空闲退出设计。[Web 和 Broker 的内存实测](optimization-plan.md#web-和-broker-的内存实测)给出服务器基线，以及启动依赖、页面模板、静态资源和终端回放的本地对照结果。
+
+### 受管内存优化交付
+
+Web 和 Broker 常驻。Broker 与 Runner 各自装配，构建依赖检查阻止两者重新引入 Web。65 个页面模板在首次访问时解析，CSS、JS 与内容摘要使用构建产物。生成脚本由 `go generate ./internal/web` 执行，测试会检查产物与源码一致。SSH 会话按绝对偏移读取最近 256 KiB 的环形缓冲。
+
+受管 Runner 在握手、任务执行或输出收尾期间保持运行，默认空闲五分钟退出。客户端仅在提交任务前重新连接。Linux systemd 实测两项独立任务各执行一次，退出码、末行输出正常，两次唤起使用不同 PID。Windows 验证了命名管道和按需启动策略，真实服务管理器的退出与重启仍需在受管 Windows 安装上复核。
+
+本机保留试用部署，使用 HTTP 实际登录后打开主机、转发、监控和数据库四页。通过 botyun 的测试 SSH 账户产生超过 300 KiB 输出，从最近 256 KiB 的绝对偏移续读并核对末尾内容；同一终端保持连接时通过 SFTP 读取既有文件。定向回归覆盖模板并发首次访问、静态资源缓存指纹、终端回绕和 Runner 提交确认丢失。

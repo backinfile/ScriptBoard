@@ -259,6 +259,8 @@ Use **Settings → Instance → Memory limits** to edit limits in a drawer. Admi
 
 Leave **Task memory limit** blank in tasks or Quick Runs to inherit the latest default, or enter `512MiB`, `8GiB`, or `unlimited`. Limits include child processes. Run details retain the task limit used for that execution.
 
+Managed installations keep Web and Broker running. Local jobs wake the Runner. It exits after the last job finishes and five minutes pass without another request. Set `runner_idle_timeout: 5m` in YAML to change the interval, or use `0s` to keep the Runner running after its first job.
+
 Windows defaults: 4 GiB total, 4 GiB per Run, 2 GiB per process. Edit the process limit in the Memory limits drawer. Linux defaults: 2 GiB across the Runner service, no additional per-Run limit. Linux swap defaults to `0`; it also accepts a capacity or `unlimited`. Managed Linux execution requires cgroup v2. Task memory settings do not change the swap policy.
 
 Apply global changes with elevated `scriptboard service restart`, or restart the Windows portable process. Linux global quotas are enforced by the managed service; portable task limits require a systemd service with delegated memory control. On Linux, use this command to synchronize service limits; a direct `systemctl restart` does not rewrite them. The Runner startup log reports the applied configuration.

@@ -136,8 +136,7 @@ type terminal struct {
 	conn        *connection
 	session     *ssh.Session
 	input       io.WriteCloser
-	output      []byte
-	offset      int64
+	output      terminalReplay
 	ended       bool
 	last        time.Time
 	signal      chan struct{}
@@ -147,12 +146,7 @@ func (t *terminal) notify() { close(t.signal); t.signal = make(chan struct{}) }
 func (t *terminal) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.output = append(t.output, p...)
-	const limit = 256 << 10
-	if n := len(t.output) - limit; n > 0 {
-		t.offset += int64(n)
-		t.output = append([]byte(nil), t.output[n:]...)
-	}
+	t.output.write(p)
 	t.notify()
 	return len(p), nil
 }
@@ -239,7 +233,7 @@ func (s *Service) terminalAction(ctx context.Context, user string, r Request) (a
 		return nil, nil
 	}
 	t.mu.Lock()
-	if !t.ended && r.Offset == t.offset+int64(len(t.output)) {
+	if !t.ended && r.Offset == t.output.end {
 		signal := t.signal
 		t.mu.Unlock()
 		select {
@@ -251,7 +245,5 @@ func (s *Service) terminalAction(ctx context.Context, user string, r Request) (a
 		t.mu.Lock()
 	}
 	defer t.mu.Unlock()
-	start := max(t.offset, min(r.Offset, t.offset+int64(len(t.output))))
-	data := append([]byte(nil), t.output[start-t.offset:]...)
-	return Output{data, start, start + int64(len(data)), t.ended}, nil
+	return t.output.read(r.Offset, t.ended), nil
 }

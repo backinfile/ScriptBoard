@@ -111,18 +111,31 @@ var passwordWorkSlots = make(chan struct{}, 2)
 const unauthenticatedFormReadTimeout = 15 * time.Second
 const boundedFormReadTimeout = 30 * time.Second
 
-//go:embed ui/assets/* ui/templates/*
-var webFiles embed.FS
+// The source files used to generate the CSS and JS bundles are only needed by tests.
+//go:embed ui/templates/* ui/assets/vendor ui/assets/workflow* ui/assets/remote-*.js ui/assets/dashboard-config-format.md
+var runtimeFiles embed.FS
 
 func mustWebAsset(path string) string {
-	content, err := webFiles.ReadFile(path)
+	content, err := runtimeFiles.ReadFile(path)
 	if err != nil {
 		panic(err)
 	}
 	return string(content)
 }
 
-func mustWebTemplate(name string) *template.Template {
+// Parse a page on its first request, then share the immutable template between requests.
+type pageTemplate struct{ load func() *template.Template }
+
+func (p pageTemplate) Execute(w io.Writer, data any) error { return p.load().Execute(w, data) }
+func (p pageTemplate) ExecuteTemplate(w io.Writer, name string, data any) error {
+	return p.load().ExecuteTemplate(w, name, data)
+}
+
+func mustWebTemplate(name string) pageTemplate {
+	return pageTemplate{load: sync.OnceValue(func() *template.Template { return parseWebTemplate(name) })}
+}
+
+func parseWebTemplate(name string) *template.Template {
 	path := "ui/templates/" + name + ".html"
 	databaseShared := ""
 	if name == "mysql-databases" || name == "redis-databases" {
@@ -2433,38 +2446,6 @@ func safeWebErrorMessage(message string) string {
 	}
 	return strings.TrimSpace(string(clean))
 }
-
-var appCSS = mustWebAsset("ui/assets/app.css") + "\n" + mustWebAsset("ui/assets/file-jump.css") + "\n" + mustWebAsset("ui/assets/registries.css") + "\n" + mustWebAsset("ui/assets/resource-workspace.css") + "\n" + mustWebAsset("ui/assets/git-projects.css") + "\n" + mustWebAsset("ui/assets/kubernetes-monitor.css") + "\n" + mustWebAsset("ui/assets/remote-workspace.css")
-
-var workbenchJS = mustWebAsset("ui/assets/workbench.js")
-
-var appJS = mustWebAsset("ui/assets/fullscreen.js") + "\n" + mustWebAsset("ui/assets/kubernetes-topology.js") + "\n" + mustWebAsset("ui/assets/file-jump.js") + "\n" + mustWebAsset("ui/assets/app.js") + "\n" + mustWebAsset("ui/assets/registries.js") + "\n" + mustWebAsset("ui/assets/registry-card-tree.js") + "\n" + mustWebAsset("ui/assets/git-projects.js") + "\n" + mustWebAsset("ui/assets/remote-loader.js") + "\n" + mustWebAsset("ui/assets/remote-update.js")
-
-var markdownItJS = mustWebAsset("ui/assets/markdown-it.min.js")
-
-var domPurifyJS = mustWebAsset("ui/assets/purify.min.js")
-
-var highlightJS = mustWebAsset("ui/assets/highlight.min.js")
-
-var highlightPowerShellJS = mustWebAsset("ui/assets/highlight-powershell.min.js")
-
-var highlightDOSJS = mustWebAsset("ui/assets/highlight-dos.min.js")
-
-var scriptboardFaviconICO = mustWebAsset("ui/assets/favicon.ico")
-
-var webAssetVersion = func() string {
-	digest := sha256.Sum256([]byte(strings.Join([]string{
-		appCSS,
-		appJS,
-		workbenchJS,
-		markdownItJS,
-		domPurifyJS,
-		highlightJS,
-		highlightPowerShellJS,
-		highlightDOSJS,
-	}, "\x00")))
-	return hex.EncodeToString(digest[:6])
-}()
 
 type auditView struct {
 	OccurredAt time.Time

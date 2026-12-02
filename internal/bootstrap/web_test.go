@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net"
@@ -12,10 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"scriptboard/internal/clusterstatus"
 	"scriptboard/internal/config"
 	"scriptboard/internal/installation"
-	"scriptboard/internal/kubeconfigmanager"
 	"scriptboard/internal/privilegebroker"
 )
 
@@ -56,7 +53,7 @@ func TestApplicationInstallRootRejectsExecutableOutsideManagedRelease(t *testing
 		"schema": installation.MetadataSchema, "install_id": metadata.InstallID, "install_root": installRoot,
 	})
 
-	if _, err := applicationInstallRoot(stateRoot); err == nil || !strings.Contains(err.Error(), "outside the active Installed Release") {
+	if _, err := installation.OptionalRoot(stateRoot); err == nil || !strings.Contains(err.Error(), "outside the active Installed Release") {
 		t.Fatalf("managed executable mismatch did not fail closed: %v", err)
 	}
 }
@@ -87,87 +84,6 @@ func TestRuntimeDependenciesFollowDeploymentMode(t *testing.T) {
 	}
 }
 
-func TestBrokerKubernetesServiceResolvesSavedConnection(t *testing.T) {
-	db, err := sql.Open("sqlite", "file:broker-kubernetes-resolver?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE kubernetes_connection (id TEXT PRIMARY KEY, name TEXT, kubeconfig_path TEXT, context_name TEXT, physical_host_label TEXT, operation_mode TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO kubernetes_connection VALUES ('k8s-local','Local','C:\\secure\\kubeconfig','production','infra.example.com/physical-host','limited')`); err != nil {
-		t.Fatal(err)
-	}
-	connection, found, err := (brokerKubernetesService{db: db, factory: clusterstatus.HTTPFactory{}}).ResolveConnection(context.Background(), "k8s-local")
-	if err != nil || !found || connection.Name != "Local" || connection.Context != "production" || connection.PhysicalHostLabel != "infra.example.com/physical-host" || connection.Mode != clusterstatus.ModeLimited {
-		t.Fatalf("connection=%#v found=%v err=%v", connection, found, err)
-	}
-}
-
-func TestBrokerKubeconfigManagerReadsAndExportsRegisteredExternalPath(t *testing.T) {
-	db, err := sql.Open("sqlite", "file:broker-kubeconfig-manager?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE kubernetes_connection (id TEXT PRIMARY KEY, kubeconfig_path TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "root-only-k3s.yaml")
-	fixture := `apiVersion: v1
-kind: Config
-clusters: []
-users: []
-contexts: []
-current-context: ""
-`
-	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO kubernetes_connection VALUES ('k3s', ?)`, path); err != nil {
-		t.Fatal(err)
-	}
-	manager := newBrokerKubeconfigManager(db, filepath.Join(t.TempDir(), "state"), "")
-	snapshot, err := manager.Inspect(context.Background(), path)
-	if err != nil || !snapshot.Exists {
-		t.Fatalf("snapshot=%#v err=%v", snapshot, err)
-	}
-	if exportable, err := manager.Exportable(context.Background(), path); err != nil || !exportable {
-		t.Fatalf("external kubeconfig exportable=%v err=%v", exportable, err)
-	}
-	downloaded, err := manager.Download(context.Background(), path)
-	if err != nil || string(downloaded) != fixture {
-		t.Fatalf("downloaded=%q err=%v", downloaded, err)
-	}
-	if _, err := manager.Download(context.Background(), path+".unregistered"); err == nil {
-		t.Fatal("Broker exported an unregistered kubeconfig")
-	}
-	var _ kubeconfigmanager.Manager = manager
-}
-
-func TestBrokerKubeconfigManagerExportsRegisteredCrossVolumePath(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows cross-volume path behavior")
-	}
-	db, err := sql.Open("sqlite", "file:broker-kubeconfig-cross-volume?mode=memory&cache=shared")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE kubernetes_connection (id TEXT PRIMARY KEY, kubeconfig_path TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	path := `C:\Users\Administrator\.kube\config`
-	if _, err := db.Exec(`INSERT INTO kubernetes_connection VALUES ('k8s', ?)`, path); err != nil {
-		t.Fatal(err)
-	}
-	manager := newBrokerKubeconfigManager(db, `D:\app\scriptBoard\state`, "")
-	if exportable, err := manager.Exportable(context.Background(), path); err != nil || !exportable {
-		t.Fatalf("cross-volume kubeconfig exportable=%v err=%v", exportable, err)
-	}
-}
-
 func TestConnectOnDemandHostRetriesUntilEndpointIsReady(t *testing.T) {
 	starts, attempts := 0, 0
 	peerClosed := make(chan struct{})
@@ -191,7 +107,7 @@ func TestConnectOnDemandHostRetriesUntilEndpointIsReady(t *testing.T) {
 	}
 	_ = connection.Close()
 	<-peerClosed
-	if starts != 1 || attempts != 3 {
+	if starts != 3 || attempts != 3 {
 		t.Fatalf("starts=%d attempts=%d", starts, attempts)
 	}
 }

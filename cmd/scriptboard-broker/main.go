@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"scriptboard/internal/bootstrap"
+	"scriptboard/internal/bootstrap/broker"
 	"scriptboard/internal/secretredaction"
 	"scriptboard/internal/shutdownsignal"
 )
@@ -31,13 +31,13 @@ func run(arguments []string) error {
 }
 
 func runContext(ctx context.Context, arguments []string) error {
-	return bootstrap.RunBroker(ctx, arguments, os.Getenv)
+	return broker.RunBroker(ctx, arguments, os.Getenv)
 }
 
 func readBrokerSecretFile(path string) (string, error) {
-	return bootstrap.ReadBrokerSecretFile(path)
+	return broker.ReadBrokerSecretFile(path)
 }
 
 func protectBrokerSecretDirectory(path string) error {
-	return bootstrap.ProtectBrokerSecretDirectory(path)
+	return broker.ProtectBrokerSecretDirectory(path)
 }

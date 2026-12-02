@@ -44,6 +44,7 @@ type Config struct {
 	NotificationEmailRelayTokenFile    string              `yaml:"notification_email_relay_token_file"`
 	NotificationEmailRecipient         string              `yaml:"notification_email_recipient"`
 	NotificationEmailRelayAllowPrivate bool                `yaml:"notification_email_relay_allow_private"`
+	RunnerIdleTimeout                  time.Duration       `yaml:"runner_idle_timeout"`
 	RunTimeoutGrace                    time.Duration       `yaml:"-"`
 	UpdateCheck                        bool                `yaml:"update_check"`
 	UpdateInterval                     time.Duration       `yaml:"-"`
@@ -72,6 +73,7 @@ type yamlConfig struct {
 	NotificationEmailRelayTokenFile    string              `yaml:"notification_email_relay_token_file"`
 	NotificationEmailRecipient         string              `yaml:"notification_email_recipient"`
 	NotificationEmailRelayAllowPrivate *bool               `yaml:"notification_email_relay_allow_private"`
+	RunnerIdleTimeout                  *time.Duration      `yaml:"runner_idle_timeout"`
 	RunTimeoutGraceSeconds             *int                `yaml:"run_timeout_grace_seconds"`
 	UpdateCheck                        *bool               `yaml:"update_check"`
 	UpdateIntervalHours                *int                `yaml:"update_check_interval_hours"`
@@ -190,6 +192,9 @@ func Load(arguments []string, getenv func(string) string) (Config, error) {
 	if err := ValidateFrameAncestors(result.FrameAncestors); err != nil {
 		return Config{}, err
 	}
+	if result.RunnerIdleTimeout < 0 {
+		return Config{}, errors.New("runner_idle_timeout must be zero or positive")
+	}
 	if result.RunTimeoutGrace <= 0 {
 		return Config{}, fmt.Errorf("Run 超时强杀宽限必须大于零")
 	}
@@ -287,6 +292,7 @@ func defaults() Config {
 			Listen:             "127.0.0.1:8787",
 			RunnerIdentityMode: RunnerIdentityPrivileged,
 			TrustedProxies:     nil,
+			RunnerIdleTimeout:  5 * time.Minute,
 			RunTimeoutGrace:    30 * time.Second,
 			UpdateCheck:        true,
 			MCPEnabled:         true,
@@ -299,6 +305,7 @@ func defaults() Config {
 		Listen:             "127.0.0.1:8787",
 		RunnerIdentityMode: RunnerIdentityPrivileged,
 		TrustedProxies:     nil,
+		RunnerIdleTimeout:  5 * time.Minute,
 		RunTimeoutGrace:    30 * time.Second,
 		UpdateCheck:        true,
 		MCPEnabled:         true,
@@ -397,6 +404,9 @@ func applyYAML(result *Config, values yamlConfig) {
 	}
 	if values.NotificationEmailRelayAllowPrivate != nil {
 		result.NotificationEmailRelayAllowPrivate = *values.NotificationEmailRelayAllowPrivate
+	}
+	if values.RunnerIdleTimeout != nil {
+		result.RunnerIdleTimeout = *values.RunnerIdleTimeout
 	}
 	if values.RunTimeoutGraceSeconds != nil {
 		result.RunTimeoutGrace = time.Duration(*values.RunTimeoutGraceSeconds) * time.Second
