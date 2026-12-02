@@ -206,6 +206,10 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 允许在botyun上更新替换（或者卸载重新安装）
 
+> 保留现有路由，使用 SSH 转发入口
+
+> 使用ip方式访问吧，别修改nginx了
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -236,3 +240,5 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 [试用后优化方案](trial-optimization-plan.md)记录了远程错误、SFTP 重试、主机分组、监控和自动更新的改动建议与验收条件。此次交付为方案文档。
 
 试用后的改动已实现。SFTP 保留冲突草稿和原传输目标，主机筛选稳定分组，监控回显静默、通知与全屏状态，更新页面按构建能力显示入口。浏览器验收和远端部署结果见[试用报告](chrome-trial.md)。
+
+botyun 的原受管实例已升级到 `60f08cb`。ScriptBoard 在 TCP 41888 直接提供 HTTPS，公网 Chrome 已打开登录页。原帐号和运行记录保留，现有 Nginx 路由继续使用原配置。
