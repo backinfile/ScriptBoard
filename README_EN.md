@@ -269,6 +269,8 @@ Open **Workflows** to arrange nodes, configure execution entries, and inspect ru
 
 Editable records support private notes of up to 500 characters. Registry connections default to read-only, with connection tests, image details and bulk-operation previews.
 
+Registry dashboard scans show progress and resume after a restart. New and leading versions are checked first; other displayed tags rotate over five rounds. Enable **Check all displayed versions every round** for a full check. Manual and scheduled refreshes share a per-registry request budget. Search the ScriptBoard log for `Registry scan completed` to see requests by type, HTTP time, and time spent waiting for the rate limit.
+
 Dashboard flows support node and global cleanup steps, parameterized Quick Runs, inline scripts and built-in operations with retained history. Public action buttons report run outcomes. Built-in HTTP supports HTTP/HTTPS; explicitly skipping certificate verification creates a man-in-the-middle risk. See the [dashboard configuration format](docs/DASHBOARD-CONFIG-FORMAT.md).
 
 Data cards support HTTP and HTTPS. To reach an internal API, enable **Allow private network access and custom ports** in the card settings. HTTPS verifies certificates by default. Skipping verification exposes the connection to man-in-the-middle attacks.

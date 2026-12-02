@@ -77,6 +77,7 @@ type Service struct {
 	dockerConfigPath string
 	mu               sync.Mutex
 	managementMu     sync.Mutex
+	scanBindings     map[string]storedRecord
 }
 
 func New(options Options) (*Service, error) {
@@ -435,23 +436,44 @@ func (service *Service) Configured(_ context.Context, cardID string) (bool, erro
 }
 
 func (service *Service) Inspect(ctx context.Context, cardID string) ([]registrymonitor.ImageResult, error) {
-	cardID = strings.TrimSpace(cardID)
-	if !validID(cardID) {
-		return nil, ErrInvalidConnection
-	}
-	service.mu.Lock()
-	state, err := service.load()
-	record, ok := state.Active[cardID]
-	service.mu.Unlock()
+	config, revision, err := service.scanConfig(cardID)
 	if err != nil {
 		return nil, err
 	}
+	return service.inspector.InspectStored(ctx, config, cardID, revision)
+}
+
+func (service *Service) ReadScan(ctx context.Context, cardID string, request registrymonitor.ScanRequest) (registrymonitor.ScanRead, error) {
+	config, revision, err := service.scanConfig(cardID)
+	if err != nil {
+		return registrymonitor.ScanRead{}, err
+	}
+	return service.inspector.ReadScan(ctx, config, cardID, revision, request)
+}
+
+func (service *Service) scanConfig(cardID string) (registrymonitor.Config, string, error) {
+	cardID = strings.TrimSpace(cardID)
+	if !validID(cardID) {
+		return registrymonitor.Config{}, "", ErrInvalidConnection
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	// Each scan reads many small units. Open the sealed bindings once and
+	// invalidate them only after an atomic change to this Broker store.
+	if service.scanBindings == nil {
+		state, err := service.load()
+		if err != nil {
+			return registrymonitor.Config{}, "", err
+		}
+		service.scanBindings = state.Active
+	}
+	record, ok := service.scanBindings[cardID]
 	if !ok {
-		return nil, ErrNotFound
+		return registrymonitor.Config{}, "", ErrNotFound
 	}
 	config := record.Config
 	config.Password = record.Password
-	return service.inspector.InspectStored(ctx, config, cardID, record.Revision)
+	return config, record.Revision, nil
 }
 
 func (service *Service) Test(ctx context.Context, cardID string, config registrymonitor.Config, password string, preserve bool) ([]registrymonitor.ImageResult, error) {
@@ -541,7 +563,11 @@ func (service *Service) write(state persistedState) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	return os.Rename(path, service.path)
+	if err := os.Rename(path, service.path); err != nil {
+		return err
+	}
+	service.scanBindings = nil
+	return nil
 }
 
 func validID(value string) bool {

@@ -13,6 +13,7 @@ import (
 )
 
 type registryWireRequest struct {
+	Scan        *registrymonitor.ScanRequest       `json:"scan,omitempty"`
 	Management  *registrymonitor.ManagementRequest `json:"management,omitempty"`
 	OperationID string                             `json:"operation_id,omitempty"`
 	CardID      string                             `json:"card_id,omitempty"`
@@ -23,6 +24,7 @@ type registryWireRequest struct {
 }
 
 type registryWireResponse struct {
+	Scan               *registrymonitor.ScanRead           `json:"scan,omitempty"`
 	Management         *registrymonitor.ManagementResponse `json:"management,omitempty"`
 	Configured         bool                                `json:"configured,omitempty"`
 	Images             []registrymonitor.ImageResult       `json:"images,omitempty"`
@@ -79,6 +81,20 @@ func (connections *RegistryConnections) Configured(ctx context.Context, cardID s
 func (connections *RegistryConnections) Inspect(ctx context.Context, cardID string) ([]registrymonitor.ImageResult, error) {
 	response, err := connections.callPeer(ctx, operationRegistryInspect, registryWireRequest{CardID: cardID})
 	return response.Images, err
+}
+
+func (connections *RegistryConnections) ReadScan(ctx context.Context, id string, query registrymonitor.ScanRequest) (registrymonitor.ScanRead, error) {
+	response, err := connections.callPeer(ctx, operationRegistryInspect, registryWireRequest{CardID: id, Scan: &query})
+	if err != nil {
+		if response.Scan != nil {
+			return *response.Scan, err
+		}
+		return registrymonitor.ScanRead{}, err
+	}
+	if response.Scan == nil {
+		return registrymonitor.ScanRead{}, errors.New("Registry Broker does not support incremental scans")
+	}
+	return *response.Scan, nil
 }
 
 func (connections *RegistryConnections) Test(ctx context.Context, cardID string, config registrymonitor.Config, password string, preserve bool) ([]registrymonitor.ImageResult, error) {
@@ -192,6 +208,9 @@ func (server *Server) registryOperation(request wireRequest) wireResponse {
 
 func (server *Server) executeRegistryOperation(request wireRequest, payload registryWireRequest) wireResponse {
 	duration := 25 * time.Second
+	if payload.Scan != nil {
+		duration = registrymonitor.ScanUnitTimeout
+	}
 	if request.Operation == operationRegistryManage {
 		duration = 5 * time.Minute
 	}
@@ -221,7 +240,15 @@ func (server *Server) executeRegistryOperation(request wireRequest, payload regi
 	case operationRegistryConfigured:
 		response.Registry.Configured, err = server.registry.Configured(ctx, payload.CardID)
 	case operationRegistryInspect:
-		response.Registry.Images, err = server.registry.Inspect(ctx, payload.CardID)
+		if payload.Scan == nil {
+			response.Registry.Images, err = server.registry.Inspect(ctx, payload.CardID)
+		} else if reader, ok := server.registry.(registrymonitor.ScanReader); ok {
+			var part registrymonitor.ScanRead
+			part, err = reader.ReadScan(ctx, payload.CardID, *payload.Scan)
+			response.Registry.Scan = &part
+		} else {
+			err = errors.New("Registry scan unavailable")
+		}
 	case operationRegistryTest:
 		response.Registry.Images, err = server.registry.Test(ctx, payload.CardID, payload.Config, payload.Password, payload.Preserve)
 	case operationRegistryInsecureConfigured:
@@ -230,7 +257,11 @@ func (server *Server) executeRegistryOperation(request wireRequest, payload regi
 		response.Registry.Changed, err = server.registry.RegisterInsecure(ctx, payload.Endpoint)
 	}
 	if err != nil {
-		return server.operationFailureResponse(request, "registry", "registry_failed", "Registry operation failed", err)
+		failure := server.operationFailureResponse(request, "registry", "registry_failed", "Registry operation failed", err)
+		if payload.Scan != nil {
+			failure.Registry = response.Registry
+		}
+		return failure
 	}
 	return response
 }
@@ -241,6 +272,9 @@ func validateRegistryRequest(request wireRequest) error {
 		return errors.New("Registry request is invalid")
 	}
 	payload := request.Registry
+	if payload.Scan != nil && (request.Operation != operationRegistryInspect || !payload.Scan.Valid()) {
+		return errors.New("invalid Registry scan request")
+	}
 	if request.Operation == operationRegistryManage {
 		if payload.Management == nil || !validCredentialSessionToken(request.SessionToken) || payload.CardID != "" || payload.OperationID != "" || payload.Password != "" || payload.Endpoint != "" || payload.Config.Endpoint != "" || payload.Preserve {
 			return errors.New("invalid Registry management request")

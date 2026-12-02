@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	app "scriptboard/internal/web"
 )
@@ -307,7 +308,7 @@ func TestRegistryCardCanBeConfiguredWithHTTPAndMultipleImages(t *testing.T) {
 	response, err = client.PostForm(serverURL+"/config/dashboards/"+dashboardID+"/cards", url.Values{
 		"csrf_token": {formToken(t, page)}, "name": {"生产镜像"}, "type": {"registry"},
 		"registry_endpoint": {registry.URL}, "registry_images": {"team/*"},
-		"registry_auth_mode": {"basic"}, "registry_username": {"robot$board"},
+		"registry_auth_mode": {"basic"}, "registry_username": {"robot$board"}, "registry_full_scan": {"1"},
 		"registry_password": {"registry-secret"}, "refresh_seconds": {"60"},
 	})
 	if err != nil {
@@ -317,13 +318,29 @@ func TestRegistryCardCanBeConfiguredWithHTTPAndMultipleImages(t *testing.T) {
 	if response.StatusCode != http.StatusSeeOther {
 		t.Fatalf("create registry card status=%d", response.StatusCode)
 	}
-	response, err = client.Get(serverURL + "/monitor/dashboard/" + dashboardID)
-	if err != nil {
-		t.Fatal(err)
+	// The initial HTTP refresh may return while the saved wildcard round is
+	// still running. Poll the dashboard snapshot, as a second refresh would
+	// start new work after completion.
+	var rendered string
+	for deadline := time.Now().Add(35 * time.Second); ; {
+		response, err = client.Get(serverURL + "/monitor/dashboard/" + dashboardID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		rendered = string(body)
+		if strings.Contains(rendered, "team/web") && strings.Contains(rendered, "Download size (compressed) 1.2 KiB") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background Registry scan did not publish both repositories")
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
-	renderedBytes, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	rendered := string(renderedBytes)
 	for _, expected := range []string{"生产镜像", "team/api", "v2.5.0", "team/web", "1.8.1", "上传时间 2026-08-18", "构建时间 2026-08-17", "Download size (compressed) 12.5 KiB", "Download size (compressed) 1.2 KiB"} {
 		if !strings.Contains(rendered, expected) {
 			t.Fatalf("registry card missing %q", expected)
@@ -341,6 +358,10 @@ func TestRegistryCardCanBeConfiguredWithHTTPAndMultipleImages(t *testing.T) {
 	}
 	page, _ = io.ReadAll(response.Body)
 	response.Body.Close()
+	if !strings.Contains(string(page), `name="registry_full_scan" value="1" checked`) {
+		t.Fatal("full-scan preference was not retained by the editor")
+	}
+
 	response, err = client.PostForm(serverURL+"/config/dashboards/"+dashboardID, url.Values{
 		"csrf_token": {formToken(t, page)}, "name": {"镜像版本"}, "slug": {"registry-images"}, "public": {"1"},
 	})

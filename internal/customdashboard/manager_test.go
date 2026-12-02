@@ -20,11 +20,11 @@ import (
 	"scriptboard/internal/secretstore"
 )
 
-func testManager(t *testing.T) *Manager {
+func testManager(t testing.TB) *Manager {
 	return testManagerWithClient(t, &http.Client{})
 }
 
-func testManagerWithClient(t *testing.T, client *http.Client) *Manager {
+func testManagerWithClient(t testing.TB, client *http.Client) *Manager {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
 	if err != nil {

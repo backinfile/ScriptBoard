@@ -33,6 +33,7 @@ var imagePattern = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._-][a-z0-9]+)|(?:/[a-z0
 var digestPattern = regexp.MustCompile(`^[a-z0-9]+(?:[+._-][a-z0-9]+)*:[a-fA-F0-9]{32,}$`)
 
 type Config struct {
+	FullScan      bool     `json:"fullScan,omitempty"`
 	ReadOnly      bool     `json:"readOnly,omitempty"`
 	SkipTLSVerify bool     `json:"skipTLSVerify,omitempty"`
 	Endpoint      string   `json:"endpoint"`
@@ -75,6 +76,7 @@ type Client struct {
 	client         *http.Client
 	inspectTimeout time.Duration
 	tagCache       *tagMetadataCache
+	monitorHTTP    *monitorHTTP
 }
 
 func New(client *http.Client) *Client {
@@ -82,7 +84,7 @@ func New(client *http.Client) *Client {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	return &Client{
-		client: client, inspectTimeout: defaultInspectTimeout,
+		monitorHTTP: newMonitorHTTP(), client: client, inspectTimeout: defaultInspectTimeout,
 		tagCache: &tagMetadataCache{entries: make(map[tagCacheKey]registryManifestMetadata), harbor: make(map[inspectionScope]harborCapability)},
 	}
 }
@@ -257,7 +259,7 @@ func (client *Client) inspectTags(ctx context.Context, config Config, scope insp
 func (client *Client) inspectTag(ctx context.Context, config Config, key tagCacheKey, checkHarbor bool) TagResult {
 	result := TagResult{Tag: key.tag}
 	previous := client.tagCache.get(key)
-	metadata, _ := client.registryManifestMetadata(ctx, config, key.image, key.tag, 2, previous)
+	metadata, ok := client.registryManifestMetadata(ctx, config, key.image, key.tag, 2, previous)
 	// Only publish a size range when every platform supplied complete metadata.
 	if metadata.CompressedSizesComplete && len(metadata.CompressedSizes) > 0 {
 		result.CompressedSizeMinBytes = metadata.CompressedSizes[0]
@@ -276,18 +278,19 @@ func (client *Client) inspectTag(ctx context.Context, config Config, key tagCach
 		}
 	}
 	if !result.PushTimeAvailable {
-		if metadata.createdAt.IsZero() {
-			metadata.createdAt, _ = client.registryImageCreatedTime(ctx, config, key.image, metadata.ConfigDigest)
+		if !metadata.configRead && metadata.ConfigDigest != "" {
+			cfg, read := client.registryImageConfig(ctx, config, key.image, metadata.ConfigDigest)
+			metadata.config, metadata.configRead = cfg, read
 		}
-		if !metadata.createdAt.IsZero() {
-			result.PushedAt = metadata.createdAt
+		if !metadata.config.Created.IsZero() {
+			result.PushedAt = metadata.config.Created
 			result.PushTimeAvailable = true
 			result.TimeSource = ImageTimeCreated
 		}
 	}
-	// Cache only complete details and leave Harbor push times live. Expiration also
-	// forces a new read of child manifests and config blobs after a period of reuse.
-	if metadata.cacheUntil.IsZero() && metadata.etag != "" && result.CompressedSizeAvailable && result.PushTimeAvailable {
+	// Preserve validators independently of optional creation times. A failed
+	// config read is retried even when the root subsequently returns 304.
+	if ok && metadata.etag != "" && !metadata.retryChildren {
 		client.tagCache.put(key, metadata)
 	}
 	return result
@@ -373,24 +376,11 @@ func (client *Client) catalog(ctx context.Context, config Config) ([]string, err
 			return nil, errors.New("Registry 仓库目录返回了重复分页")
 		}
 		seenPages[pageURL] = true
-		response, requestErr := client.doAuthenticated(ctx, pageURL, config)
-		if requestErr != nil {
-			return nil, requestErr
+		names, following, err := client.catalogPage(ctx, config, next.RawQuery)
+		if err != nil {
+			return nil, err
 		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			response.Body.Close()
-			return nil, fmt.Errorf("Registry 仓库目录返回 HTTP %d", response.StatusCode)
-		}
-		var document struct {
-			Repositories []string `json:"repositories"`
-		}
-		decodeErr := decodeJSON(response.Body, &document)
-		link := strings.Join(response.Header.Values("Link"), ",")
-		response.Body.Close()
-		if decodeErr != nil {
-			return nil, fmt.Errorf("解析 Registry 仓库目录：%w", decodeErr)
-		}
-		for _, repository := range document.Repositories {
+		for _, repository := range names {
 			repository = strings.Trim(strings.ToLower(strings.TrimSpace(repository)), "/")
 			if imagePattern.MatchString(repository) && !seenRepositories[repository] {
 				if len(repositories) >= maxCatalogRepositories {
@@ -400,15 +390,71 @@ func (client *Client) catalog(ctx context.Context, config Config) ([]string, err
 				seenRepositories[repository] = true
 			}
 		}
-		if strings.TrimSpace(link) == "" {
+		if following == "" {
 			return repositories, nil
 		}
-		resolved, resolveErr := resolveCatalogLink(link, &next, endpoint, catalogPath)
-		if resolveErr != nil {
-			return nil, resolveErr
-		}
-		next = *resolved
+		next.RawQuery = following
 	}
+}
+
+// catalogPage returns only the validated query for the next page. The endpoint
+// and path always come from the saved connection, including after a restart.
+func (client *Client) catalogPage(ctx context.Context, config Config, query string) ([]string, string, error) {
+	endpoint, err := url.Parse(config.Endpoint)
+	if err != nil {
+		return nil, "", err
+	}
+	current := *endpoint
+	current.Path = strings.TrimRight(endpoint.Path, "/") + "/v2/_catalog"
+	current.RawPath = ""
+	current.RawQuery = query
+	if current.RawQuery == "" {
+		current.RawQuery = "n=100"
+	}
+	if err := validateScanPage(current.RawQuery); err != nil {
+		return nil, "", err
+	}
+	response, requestErr := client.doAuthenticated(ctx, current.String(), config)
+	if requestErr != nil {
+		return nil, "", requestErr
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		response.Body.Close()
+		return nil, "", fmt.Errorf("Registry 仓库目录返回 HTTP %d", response.StatusCode)
+	}
+	var document struct {
+		Repositories []string `json:"repositories"`
+	}
+	decodeErr := decodeJSON(response.Body, &document)
+	link := strings.Join(response.Header.Values("Link"), ",")
+	response.Body.Close()
+	if decodeErr != nil {
+		return nil, "", fmt.Errorf("解析 Registry 仓库目录：%w", decodeErr)
+	}
+	if strings.TrimSpace(link) == "" {
+		return document.Repositories, "", nil
+	}
+	next, err := resolveCatalogLink(link, &current, endpoint, current.Path)
+	if err != nil {
+		return nil, "", err
+	}
+	if next.RawQuery == "" {
+		return nil, "", errors.New("Registry 目录返回空分页")
+	}
+	return document.Repositories, next.RawQuery, nil
+}
+
+func validateScanPage(query string) error {
+	values, err := url.ParseQuery(query)
+	if err != nil || len(query) > 4096 {
+		return errors.New("Registry 分页无效")
+	}
+	for name := range values {
+		if name != "last" && name != "n" {
+			return errors.New("Registry 分页参数无效")
+		}
+	}
+	return nil
 }
 
 func resolveCatalogLink(link string, current, endpoint *url.URL, catalogPath string) (*url.URL, error) {
@@ -482,22 +528,59 @@ func linkHasRelation(parameters, wanted string) bool {
 }
 
 func (client *Client) tags(ctx context.Context, config Config, image string) ([]string, error) {
-	endpoint := config.Endpoint + "/v2/" + escapeRepository(image) + "/tags/list"
-	response, err := client.doAuthenticated(ctx, endpoint, config)
+	var selected []string
+	query := ""
+	seen := map[string]bool{}
+	for len(seen) < maxCatalogPages {
+		if seen[query] {
+			return nil, errors.New("Registry 标签列表返回重复分页")
+		}
+		seen[query] = true
+		tags, next, err := client.tagsPage(ctx, config, image, query)
+		if err != nil {
+			return nil, err
+		}
+		selected = MergeDisplayTags(selected, tags)
+		if next == "" {
+			return selected, nil
+		}
+		query = next
+	}
+	return nil, errors.New("Registry 标签分页超过上限")
+}
+func (client *Client) tagsPage(ctx context.Context, config Config, image, query string) ([]string, string, error) {
+	if err := validateScanPage(query); err != nil {
+		return nil, "", err
+	}
+	target, err := url.Parse(config.Endpoint + "/v2/" + escapeRepository(image) + "/tags/list")
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	target.RawQuery = query
+	response, err := client.doAuthenticated(ctx, target.String(), config)
+	if err != nil {
+		return nil, "", err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("Registry 返回 HTTP %d", response.StatusCode)
+		return nil, "", fmt.Errorf("Registry 返回 HTTP %d", response.StatusCode)
 	}
-	var document struct {
-		Tags []string `json:"tags"`
+	var document struct{ Tags []string }
+	if err = decodeJSON(response.Body, &document); err != nil {
+		return nil, "", fmt.Errorf("解析标签列表：%w", err)
 	}
-	if err := decodeJSON(response.Body, &document); err != nil {
-		return nil, fmt.Errorf("解析标签列表：%w", err)
+	link := strings.Join(response.Header.Values("Link"), ",")
+	if strings.TrimSpace(link) == "" {
+		return document.Tags, "", nil
 	}
-	return document.Tags, nil
+	next, err := resolveCatalogLink(link, target, target, target.Path)
+	if err != nil {
+		return nil, "", err
+	}
+	if next.RawQuery == "" {
+		return nil, "", errors.New("Registry 标签列表返回空分页")
+	}
+	return document.Tags, next.RawQuery, nil
 }
 
 func (client *Client) doAuthenticated(ctx context.Context, endpoint string, config Config) (*http.Response, error) {
@@ -528,6 +611,11 @@ func (client *Client) doAuthenticatedMethod(ctx context.Context, method, endpoin
 	if config.AuthMode == "basic" || config.Username != "" {
 		request.SetBasicAuth(config.Username, config.Password)
 	}
+	repo, _ := ctx.Value(scanRepositoryKey{}).(string)
+	key := scopedKey(ctx, repo, "pull")
+	if token := client.monitorHTTP.token(key); token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	response, err := client.doRegistryRequest(request)
 	if err != nil || response.StatusCode != http.StatusUnauthorized {
 		return response, err
@@ -537,13 +625,18 @@ func (client *Client) doAuthenticatedMethod(ctx context.Context, method, endpoin
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(challenge)), "bearer ") {
 		return response, nil
 	}
+	client.monitorHTTP.saveToken(key, bearerToken{})
 	token, err := client.exchangeToken(ctx, challenge, config)
 	if err != nil {
 		return nil, err
 	}
 	retry := request.Clone(ctx)
-	retry.Header.Set("Authorization", "Bearer "+token)
-	return client.doRegistryRequest(retry)
+	retry.Header.Set("Authorization", "Bearer "+token.value)
+	result, err := client.doRegistryRequest(retry)
+	if err == nil && result.StatusCode >= 200 && result.StatusCode < 400 {
+		client.monitorHTTP.saveToken(key, token)
+	}
+	return result, err
 }
 
 func (client *Client) withoutTLSVerification() (*Client, func(), error) {
@@ -569,15 +662,46 @@ func (client *Client) withoutTLSVerification() (*Client, func(), error) {
 func (client *Client) doRegistryRequest(request *http.Request) (*http.Response, error) {
 	registryClient := *client.client
 	registryClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if scope, _ := request.Context().Value(scanContextKey{}).(inspectionScope); scope.revision != "" {
+		trace, _ := request.Context().Value(traceKey{}).(*scanTrace)
+		waitStart := time.Now()
+		release, err := client.monitorHTTP.acquire(request)
+		if trace != nil {
+			trace.WaitMicros += time.Since(waitStart).Microseconds()
+		}
+		if err != nil {
+			if trace != nil {
+				trace.budgetBlocked = true
+			}
+			return nil, err
+		}
+		start := time.Now()
+		phase := phaseFor(request)
+		response, err := registryClient.Do(request)
+		if err != nil {
+			release()
+			if trace != nil {
+				trace.observe(phase, 0, start)
+			}
+			return nil, err
+		}
+		response.Body = &budgetBody{ReadCloser: response.Body, release: func() {
+			release()
+			if trace != nil {
+				trace.observe(phase, response.StatusCode, start)
+			}
+		}}
+		return response, nil
+	}
 	return registryClient.Do(request)
 }
 
-func (client *Client) exchangeToken(ctx context.Context, challenge string, config Config) (string, error) {
+func (client *Client) exchangeToken(ctx context.Context, challenge string, config Config) (bearerToken, error) {
 	parameters := parseChallenge(strings.TrimSpace(challenge[len("Bearer "):]))
 	realm := parameters["realm"]
 	parsed, err := url.Parse(realm)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", errors.New("Registry 返回了无效的令牌服务地址")
+		return bearerToken{}, errors.New("Registry 返回了无效的令牌服务地址")
 	}
 	// A Bearer realm owns its HTTP/HTTPS choice independently from the Registry endpoint.
 	query := parsed.Query()
@@ -590,35 +714,40 @@ func (client *Client) exchangeToken(ctx context.Context, challenge string, confi
 		query.Set("account", config.Username)
 	}
 	parsed.RawQuery = query.Encode()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	request, err := http.NewRequestWithContext(context.WithValue(ctx, tokenRequestKey{}, true), http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return "", err
+		return bearerToken{}, err
 	}
 	if config.AuthMode == "basic" || config.Username != "" {
 		request.SetBasicAuth(config.Username, config.Password)
 	}
 	response, err := client.doRegistryRequest(request)
 	if err != nil {
-		return "", err
+		return bearerToken{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return "", fmt.Errorf("令牌服务返回 HTTP %d", response.StatusCode)
+		return bearerToken{}, fmt.Errorf("令牌服务返回 HTTP %d", response.StatusCode)
 	}
 	var document struct {
 		Token       string `json:"token"`
+		Expires     int64  `json:"expires_in"`
 		AccessToken string `json:"access_token"`
 	}
 	if err := decodeJSON(response.Body, &document); err != nil {
-		return "", fmt.Errorf("解析 Registry 令牌：%w", err)
+		return bearerToken{}, fmt.Errorf("解析 Registry 令牌：%w", err)
 	}
 	if document.Token == "" {
 		document.Token = document.AccessToken
 	}
 	if document.Token == "" {
-		return "", errors.New("令牌服务没有返回 token")
+		return bearerToken{}, errors.New("令牌服务没有返回 token")
 	}
-	return document.Token, nil
+	ttl := document.Expires
+	if ttl == 0 {
+		ttl = 60
+	}
+	return bearerToken{value: document.Token, until: time.Now().Add(time.Duration(min(ttl, 86400)-5) * time.Second)}, nil
 }
 
 func (client *Client) harborPushTime(ctx context.Context, config Config, image, tag string) (time.Time, bool) {
@@ -662,27 +791,33 @@ type registryConfigMetadata struct {
 	Variant      string    `json:"variant"`
 }
 
-func (client *Client) registryImageCreatedTime(ctx context.Context, config Config, image, digest string) (time.Time, bool) {
-	metadata, ok := client.registryImageConfig(ctx, config, image, digest)
-	return metadata.Created, ok && !metadata.Created.IsZero()
-}
 func (client *Client) registryImageConfig(ctx context.Context, config Config, image, configDigest string) (registryConfigMetadata, bool) {
 	if !digestPattern.MatchString(configDigest) {
 		return registryConfigMetadata{}, false
 	}
 	blobURL := config.Endpoint + "/v2/" + escapeRepository(image) + "/blobs/" + configDigest
+	key := scopedKey(ctx, image, "config:"+configDigest)
+	if cached := client.tagCache.get(key); cached.configRead {
+		return cached.config, true
+	}
 	response, err := client.doAuthenticated(ctx, blobURL, config)
 	if err != nil {
+		rememberReadError(ctx, err)
 		return registryConfigMetadata{}, false
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode != http.StatusNotFound {
+			rememberReadError(ctx, fmt.Errorf("Registry read returned HTTP %d", response.StatusCode))
+		}
 		return registryConfigMetadata{}, false
 	}
 	var imageConfig registryConfigMetadata
-	if decodeJSON(response.Body, &imageConfig) != nil {
+	if err := decodeJSON(response.Body, &imageConfig); err != nil {
+		rememberReadError(ctx, err)
 		return registryConfigMetadata{}, false
 	}
+	client.tagCache.put(key, registryManifestMetadata{configRead: true, config: imageConfig})
 	return imageConfig, true
 }
 
@@ -691,8 +826,9 @@ type registryManifestMetadata struct {
 	CompressedSizes         []int64
 	CompressedSizesComplete bool
 	etag                    string
-	createdAt               time.Time
-	cacheUntil              time.Time
+	config                  registryConfigMetadata
+	configRead              bool
+	retryChildren           bool
 }
 
 func (client *Client) registryManifestMetadata(ctx context.Context, config Config, image, reference string, remainingDepth int, previous registryManifestMetadata) (registryManifestMetadata, bool) {
@@ -707,6 +843,7 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 		"application/vnd.docker.distribution.manifest.list.v2+json",
 	}, ", "), previous.etag)
 	if err != nil {
+		rememberReadError(ctx, err)
 		return registryManifestMetadata{}, false
 	}
 	if response.StatusCode == http.StatusNotModified && previous.etag != "" {
@@ -714,6 +851,9 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 		return previous, true
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode != http.StatusNotFound {
+			rememberReadError(ctx, fmt.Errorf("Registry read returned HTTP %d", response.StatusCode))
+		}
 		response.Body.Close()
 		return registryManifestMetadata{}, false
 	}
@@ -733,6 +873,7 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 	decodeErr := decodeJSON(response.Body, &manifest)
 	response.Body.Close()
 	if decodeErr != nil {
+		rememberReadError(ctx, decodeErr)
 		return registryManifestMetadata{}, false
 	}
 	metadata := registryManifestMetadata{}
@@ -773,9 +914,21 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 			continue
 		}
 		foundChild = true
-		if childMetadata, ok := client.registryManifestMetadata(ctx, config, image, child.Digest, remainingDepth-1, registryManifestMetadata{}); ok {
+		childKey := scopedKey(ctx, image, "manifest:"+child.Digest)
+		childMetadata := client.tagCache.get(childKey)
+		ok := childMetadata.ConfigDigest != ""
+		if !ok {
+			childMetadata, ok = client.registryManifestMetadata(ctx, config, image, child.Digest, remainingDepth-1, registryManifestMetadata{})
+			if ok && !childMetadata.retryChildren {
+				client.tagCache.put(childKey, childMetadata)
+			}
+		}
+		if ok {
 			if metadata.ConfigDigest == "" {
 				metadata.ConfigDigest = childMetadata.ConfigDigest
+			}
+			if childMetadata.retryChildren {
+				metadata.retryChildren = true
 			}
 			if childMetadata.CompressedSizesComplete {
 				metadata.CompressedSizes = append(metadata.CompressedSizes, childMetadata.CompressedSizes...)
@@ -785,6 +938,7 @@ func (client *Client) registryManifestMetadata(ctx context.Context, config Confi
 		} else {
 			// A platform failure makes the range incomplete; do not present the remaining sizes as authoritative.
 			allSizesComplete = false
+			metadata.retryChildren = true
 		}
 	}
 	metadata.CompressedSizesComplete = foundChild && allSizesComplete && len(metadata.CompressedSizes) > 0

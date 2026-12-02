@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,10 @@ var SchemaStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS custom_dashboards_order_idx ON custom_dashboards(sort_order, created_at)`,
 	`CREATE INDEX IF NOT EXISTS custom_dashboard_cards_order_idx ON custom_dashboard_cards(dashboard_id, sort_order, created_at)`,
+	`CREATE TABLE IF NOT EXISTS custom_dashboard_registry_scans (
+		card_id TEXT PRIMARY KEY REFERENCES custom_dashboard_cards(id) ON DELETE CASCADE,
+		generation TEXT NOT NULL, cursor TEXT NOT NULL DEFAULT '{}', due INTEGER NOT NULL DEFAULT 0
+	)`,
 	`CREATE TABLE IF NOT EXISTS custom_dashboard_registry_operations (
 		operation_id TEXT PRIMARY KEY, card_id TEXT NOT NULL,
 		phase TEXT NOT NULL DEFAULT 'prepared' CHECK(phase IN ('prepared','committed')),
@@ -94,11 +99,12 @@ type DataSourceConfig struct {
 }
 
 type Snapshot struct {
-	Value      any                           `json:"value,omitempty"`
-	Number     float64                       `json:"number,omitempty"`
-	Secondary  any                           `json:"secondary,omitempty"`
-	Images     []registrymonitor.ImageResult `json:"images,omitempty"`
-	Diagnostic *RequestDiagnostic            `json:"diagnostic,omitempty"`
+	RegistryProgress *ScanProgress                 `json:"registryProgress,omitempty"`
+	Value            any                           `json:"value,omitempty"`
+	Number           float64                       `json:"number,omitempty"`
+	Secondary        any                           `json:"secondary,omitempty"`
+	Images           []registrymonitor.ImageResult `json:"images,omitempty"`
+	Diagnostic       *RequestDiagnostic            `json:"diagnostic,omitempty"`
 }
 type Card struct {
 	ID, DashboardID, Name, Note       string
@@ -166,6 +172,9 @@ type Manager struct {
 	wg                 sync.WaitGroup
 	tick               time.Duration
 	start              sync.Once
+	scanWake           chan struct{}
+	scanMu             sync.Mutex
+	scanning           map[string]*scanFlight
 	registryMutationMu sync.Mutex
 	accessKeyMu        sync.Mutex
 	accessKeyFailures  map[string]*accessKeyAttempt
@@ -198,7 +207,7 @@ func New(options Options) (*Manager, error) {
 		options.Now = time.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{db: options.DB, client: &client, registry: options.RegistryConnections, vault: options.SecretStore, quickRunExists: options.QuickRunExists, quickRunByName: options.QuickRunByName, now: options.Now, ctx: ctx, cancel: cancel, accessKeyFailures: map[string]*accessKeyAttempt{}}
+	m := &Manager{db: options.DB, client: &client, registry: options.RegistryConnections, vault: options.SecretStore, quickRunExists: options.QuickRunExists, quickRunByName: options.QuickRunByName, now: options.Now, ctx: ctx, cancel: cancel, scanWake: make(chan struct{}, 1), scanning: make(map[string]*scanFlight), accessKeyFailures: map[string]*accessKeyAttempt{}}
 	if options.Tick <= 0 {
 		options.Tick = time.Minute
 	}
@@ -212,7 +221,16 @@ func New(options Options) (*Manager, error) {
 	}
 	return m, nil
 }
-func (m *Manager) Start() { m.start.Do(func() { m.wg.Add(1); go m.loop(m.tick) }) }
+func (m *Manager) Start() {
+	m.start.Do(func() {
+		m.wg.Add(1)
+		go m.loop(m.tick)
+		if _, ok := m.registry.(registrymonitor.ScanReader); ok {
+			m.wg.Add(1)
+			go m.registryLoop()
+		}
+	})
+}
 func (m *Manager) Close() { m.cancel(); m.wg.Wait() }
 
 func (m *Manager) loop(tick time.Duration) {
@@ -229,7 +247,8 @@ func (m *Manager) loop(tick time.Duration) {
 	}
 }
 func (m *Manager) refreshDue() {
-	rows, err := m.db.QueryContext(m.ctx, `SELECT id FROM custom_dashboard_cards WHERE type <> 'website' AND (type='registry' OR source_url <> '') AND (last_attempt_at=0 OR last_attempt_at + refresh_seconds*1000000000 <= ?)`, m.now().UnixNano())
+	_, incremental := m.registry.(registrymonitor.ScanReader)
+	rows, err := m.db.QueryContext(m.ctx, `SELECT id FROM custom_dashboard_cards WHERE type <> 'website' AND (type<>'registry' OR ?) AND (type='registry' OR source_url <> '') AND (last_attempt_at=0 OR last_attempt_at + refresh_seconds*1000000000 <= ?)`, !incremental, m.now().UnixNano())
 	if err != nil {
 		return
 	}
@@ -632,6 +651,27 @@ func (m *Manager) UpdateCard(ctx context.Context, id string, input CardInput) (C
 		m.abortRegistryOperations(operations)
 		return Card{}, sql.ErrNoRows
 	}
+	if current.Type == CardRegistry || input.Type == CardRegistry {
+		// An edit invalidates pending reads, including when only credentials changed.
+		if _, err = transaction.ExecContext(ctx, `DELETE FROM custom_dashboard_registry_scans WHERE card_id=?`, id); err != nil {
+			m.abortRegistryOperations(operations)
+			return Card{}, err
+		}
+		var oldCfg, newCfg registrymonitor.Config
+		keepFacts := current.Type == CardRegistry && input.Type == CardRegistry && input.RegistryPassword == "" &&
+			json.Unmarshal(current.Config, &oldCfg) == nil && json.Unmarshal(input.Config, &newCfg) == nil &&
+			oldCfg.Endpoint == newCfg.Endpoint && oldCfg.Username == newCfg.Username && oldCfg.AuthMode == newCfg.AuthMode &&
+			(newCfg.AuthMode != "basic" || input.PreserveRegistryPassword) &&
+			oldCfg.SkipTLSVerify == newCfg.SkipTLSVerify && slices.Equal(oldCfg.Images, newCfg.Images)
+		query := `UPDATE custom_dashboard_cards SET snapshot_json='{}',last_attempt_at=0,last_success_at=0,last_error='' WHERE id=?`
+		if keepFacts {
+			query = `UPDATE custom_dashboard_cards SET snapshot_json=json_remove(snapshot_json,'$.registryProgress'),last_attempt_at=0 WHERE id=?`
+		}
+		if _, err = transaction.ExecContext(ctx, query, id); err != nil {
+			m.abortRegistryOperations(operations)
+			return Card{}, err
+		}
+	}
 	if err := m.recordRegistryOperations(ctx, transaction, operations); err != nil {
 		m.abortRegistryOperations(operations)
 		return Card{}, err
@@ -813,6 +853,9 @@ func (m *Manager) RefreshCard(ctx context.Context, id string) (Card, error) {
 		return card, errors.New("流程卡片通过运行流程推进而非数据刷新")
 	}
 	if card.Type == CardRegistry {
+		if _, ok := m.registry.(registrymonitor.ScanReader); ok {
+			return m.joinScan(ctx, card.ID, true)
+		}
 		return m.refreshRegistryCard(ctx, card)
 	}
 	input := CardInput{Name: card.Name, Type: card.Type, SourceURL: card.SourceURL, Headers: card.Headers, ValuePath: card.ValuePath, SecondaryPath: card.SecondaryPath, Formula: card.Formula, Config: card.Config, RefreshSeconds: card.RefreshSeconds}

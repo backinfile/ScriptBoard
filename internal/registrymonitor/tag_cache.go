@@ -6,8 +6,8 @@ import (
 )
 
 const (
-	maxCachedTags = 4096
-	tagCacheTTL   = 10 * time.Minute
+	maxCachedTags       = 4096
+	harborCapabilityTTL = 10 * time.Minute
 )
 
 type inspectionScope struct {
@@ -33,12 +33,7 @@ func (cache *tagMetadataCache) get(key tagCacheKey) registryManifestMetadata {
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	metadata := cache.entries[key]
-	if time.Now().Before(metadata.cacheUntil) {
-		return metadata
-	}
-	delete(cache.entries, key)
-	return registryManifestMetadata{}
+	return cache.entries[key]
 }
 
 func (cache *tagMetadataCache) put(key tagCacheKey, metadata registryManifestMetadata) {
@@ -53,6 +48,5 @@ func (cache *tagMetadataCache) put(key tagCacheKey, metadata registryManifestMet
 			break
 		}
 	}
-	metadata.cacheUntil = time.Now().Add(tagCacheTTL)
 	cache.entries[key] = metadata
 }

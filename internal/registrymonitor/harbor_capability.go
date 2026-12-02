@@ -21,11 +21,21 @@ func (client *Client) harborTimeSupported(ctx context.Context, config Config, sc
 	if time.Now().Before(known.expires) {
 		return known.supported
 	}
-	probe, cancel := context.WithTimeout(ctx, time.Second)
+	timeout := time.Second
+	if scopedKey(ctx, image, tag).scope.revision != "" {
+		// An ambiguous probe still permits artifact reads. Share that decision
+		// briefly so a protected ping cannot cause a probe per historical tag.
+		cache.rememberHarbor(scope, true, time.Minute)
+		timeout = 4 * time.Second
+	}
+	probe, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(probe, http.MethodGet, config.Endpoint+"/api/v2.0/ping", nil)
 	if err != nil {
 		return true
+	}
+	if config.AuthMode == "basic" || config.Username != "" {
+		request.SetBasicAuth(config.Username, config.Password)
 	}
 	response, err := client.doRegistryRequest(request)
 	if err != nil {
@@ -57,6 +67,11 @@ func (client *Client) harborTimeSupported(ctx context.Context, config Config, sc
 			return true
 		}
 	}
+	cache.rememberHarbor(scope, supported, harborCapabilityTTL)
+	return supported
+}
+
+func (cache *tagMetadataCache) rememberHarbor(scope inspectionScope, supported bool, ttl time.Duration) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if _, exists := cache.harbor[scope]; !exists && len(cache.harbor) >= maxCachedTags {
@@ -65,8 +80,7 @@ func (client *Client) harborTimeSupported(ctx context.Context, config Config, sc
 			break
 		}
 	}
-	cache.harbor[scope] = harborCapability{supported: supported, expires: time.Now().Add(tagCacheTTL)}
-	return supported
+	cache.harbor[scope] = harborCapability{supported: supported, expires: time.Now().Add(ttl)}
 }
 
 func missingHarborRoute(response *http.Response, body string) bool {

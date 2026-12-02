@@ -128,6 +128,10 @@ func TestRegistryConnectionsUseAuthorizedMutationAndPeerOnlyCompletion(t *testin
 	if err != nil || !configured {
 		t.Fatalf("configured=%v err=%v", configured, err)
 	}
+	part, err := connections.ReadScan(context.Background(), "card", registrymonitor.ScanRequest{Image: "team/api"})
+	if err != nil || len(part.Names) != 1 || part.Names[0] != "v1" {
+		t.Fatalf("scan through broker: %#v %v", part, err)
+	}
 	insecureConfigured, err := connections.InsecureConfigured(context.Background(), "http://registry.example:5000")
 	if err != nil || !insecureConfigured {
 		t.Fatalf("insecure configured=%v err=%v", insecureConfigured, err)
@@ -278,4 +282,11 @@ func (*fixtureRegistryService) InsecureConfigured(context.Context, string) (bool
 func (service *fixtureRegistryService) RegisterInsecure(context.Context, string) (bool, error) {
 	service.insecureRegistrations++
 	return true, nil
+}
+
+func (*fixtureRegistryService) ReadScan(_ context.Context, _ string, q registrymonitor.ScanRequest) (registrymonitor.ScanRead, error) {
+	if q.Image != "team/api" {
+		return registrymonitor.ScanRead{}, errors.New("unexpected scan repository")
+	}
+	return registrymonitor.ScanRead{Names: []string{"v1"}}, nil
 }

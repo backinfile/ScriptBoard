@@ -98,6 +98,8 @@ type customDashboardCardView struct {
 	SourceAllowsPrivate, SourceSkipsTLSVerify     bool
 	RegistryEndpoint, RegistryImagesText          string
 	RegistryAuthMode, RegistryUsername            string
+	RegistryFullScan                              bool
+	RegistrySkipTLSVerify                         bool
 	RegistryImageCount                            int
 	RegistryImages                                []customDashboardRegistryImageView
 	RegistryInsecureConfigured                    bool
@@ -290,7 +292,22 @@ func (a *App) newCustomDashboardPageView(request *http.Request, dashboard custom
 			_ = json.Unmarshal(card.Config, &registryConfig)
 			item.RegistryEndpoint = registryConfig.Endpoint
 			item.RegistryImagesText = strings.Join(registryConfig.Images, "\n")
+			item.RegistryFullScan = registryConfig.FullScan
+			item.RegistrySkipTLSVerify = registryConfig.SkipTLSVerify
 			item.RegistryImageCount = len(registryConfig.Images)
+			if p := card.Snapshot.RegistryProgress; p != nil {
+				if p.Total == 0 {
+					if locale == localeEnglishUS {
+						item.LastSuccessLabel = "Scanning catalog"
+					} else {
+						item.LastSuccessLabel = "正在读取仓库目录"
+					}
+				} else if locale == localeEnglishUS {
+					item.LastSuccessLabel = fmt.Sprintf("Checked %d/%d", p.Checked, p.Total)
+				} else {
+					item.LastSuccessLabel = fmt.Sprintf("已检查 %d/%d", p.Checked, p.Total)
+				}
+			}
 			item.RegistryAuthMode = registryConfig.AuthMode
 			item.RegistryUsername = registryConfig.Username
 			item.InsecureSource = strings.HasPrefix(strings.ToLower(registryConfig.Endpoint), "http://")
@@ -803,6 +820,7 @@ func customDashboardCardInput(request *http.Request, preserveRegistryPassword bo
 		images := strings.FieldsFunc(request.FormValue("registry_images"), func(character rune) bool { return character == '\n' || character == '\r' || character == ',' })
 		encoded, err := json.Marshal(registrymonitor.Config{
 			Endpoint: request.FormValue("registry_endpoint"), Images: images,
+			FullScan: request.FormValue("registry_full_scan") == "1", SkipTLSVerify: request.FormValue("registry_skip_tls_verify") == "1",
 			AuthMode: authMode, Username: request.FormValue("registry_username"),
 		})
 		if err != nil {

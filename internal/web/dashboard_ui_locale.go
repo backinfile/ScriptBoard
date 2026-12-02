@@ -137,6 +137,8 @@ func init() {
 		"dashboard.ui.supports_http_and_https_http_transmits_content_and_125": {"支持 HTTP 与 HTTPS；HTTP 会以明文传输连接内容和凭据。", "Supports HTTP and HTTPS. HTTP transmits content and credentials in plaintext."},
 		"dashboard.ui.images_126":                                             {"镜像列表", "Images"},
 		"dashboard.ui.one_query_per_line_full_image_name_namespace_or_fo_127": {"每行一个：填写完整镜像名，或用 namespace/* 查询命名空间、用 * 或 */* 查询全部；最多 20 个查询项。", "One query per line: full image name, namespace/*, or * / */* for all images. Up to 20 queries."},
+		"dashboard.registry.full_scan":                                        {"每轮核对全部展示版本", "Check all displayed versions every round"},
+		"dashboard.registry.skip_tls":                                         {"跳过 TLS 证书验证（存在中间人攻击风险）", "Skip TLS certificate verification (risk of a man-in-the-middle attack)"},
 		"dashboard.ui.authentication_128":                                     {"认证方式", "Authentication"},
 		"dashboard.ui.anonymous_129":                                          {"匿名访问", "Anonymous"},
 		"dashboard.ui.username_and_password_token_130":                        {"用户名与密码 / Token", "Username and password / token"},
