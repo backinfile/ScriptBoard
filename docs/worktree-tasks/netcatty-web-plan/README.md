@@ -192,6 +192,12 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 先保留功能分支和工作树，使用本机部署试用
 
+> 你使用chrome插件，模拟正常用户操作使用使用全部功能。主机方面可以用 ssh botyun配置测测
+
+> 允许在botyun上安装东西 docker等
+
+> 同意将 botyun 现有 root 私钥保存到这份本机 ScriptBoard 测试部署，用 root 身份从网页连接
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -215,4 +221,4 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 | 监控与 Broker | Linux、Windows 采集命令分别在本机 WSL 和 PowerShell 执行。SSH 测试目标通过共享采样与告警流程。Broker 通过真实本机套接字验证跳板配置导入、事务回滚及更新维护期间的写入控制。 |
 | 自动更新及构建 | 使用签名版本测试清单验证版本检查、两个请求共用后台准备和下载错误反馈。更新锁及快照失败时停止切换通过定向用例。Web、Broker 构建及前端脚本语法检查通过。 |
 
-按用户选择，保留功能分支、工作树、本机部署和测试数据供试用，合并暂缓。数据库协议与任务故障用例使用测试服务和替身；真实 MySQL/MariaDB 服务的完整备份恢复、受管操作系统安装包原地升级及整套 CI 属于全面验收，本次未执行。
+按用户选择，保留功能分支、工作树、本机部署和测试数据供试用，合并暂缓。随后使用 Chrome 扩展在真实 SSH 主机上验证了 MariaDB 备份恢复、三种数据库的连接模式、SFTP 和容器启停。操作证据、复现问题和更新验证范围见[Chrome 远程工作台试用报告](chrome-trial.md)。
