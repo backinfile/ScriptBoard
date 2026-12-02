@@ -210,6 +210,12 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 使用ip方式访问吧，别修改nginx了
 
+> 可以，按这个进行优化吧
+
+> 不要 **普通账号运行的单进程模式**
+
+> 你还是继续分析，怎么降低web和broker的内存占用吧
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -243,4 +249,4 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 botyun 的原受管实例已升级到 `60f08cb`。ScriptBoard 在 TCP 41888 直接提供 HTTPS，公网 Chrome 已打开登录页。原帐号和运行记录保留，现有 Nginx 路由继续使用原配置。
 
-后续[部署模式与空闲内存提案](optimization-plan.md#部署模式与空闲内存提案)区分了现有受管实例的 Runner 空闲退出和独立远程工作台的单进程模式，并列出验证任务唤起与衡量内存收益的方法。
+后续[受管部署优化方案](optimization-plan.md#部署模式与空闲内存提案)记录了 Runner 空闲退出设计。[Web 和 Broker 的内存实测](optimization-plan.md#web-和-broker-的内存实测)给出服务器基线，以及启动依赖、页面模板、静态资源和终端回放的本地对照结果。
