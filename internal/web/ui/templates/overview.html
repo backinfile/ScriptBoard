@@ -11,8 +11,10 @@
 <main class="workspace overview-page" data-host-overview {{if .Fleet}}data-fleet-overview{{end}} data-overview-tab="{{.Tab}}" data-range="{{.Range}}" {{if .LocalDetail}}{{if eq .Tab "summary"}}data-overview-url="/monitor/data"{{end}}{{end}}>
   <nav class="fleet-tabs mtabs" aria-label="{{t .Locale "fleet.nodes"}}">
     <a href="/monitor" {{if .Fleet}}aria-current="page"{{end}}><span data-lucide="layout-grid" aria-hidden="true"></span>{{t .Locale "fleet.all_nodes"}}</a>
+    {{if .CanManage}}<a href="/remote/monitor"><span data-lucide="activity" aria-hidden="true"></span>SSH</a>{{end}}
     {{range .Nodes}}<a href="/monitor?node={{urlquery .ID}}" {{if eq $.SelectedNode .ID}}aria-current="page"{{end}}><span class="mdot {{if eq .State "current"}}ok{{else if eq .State "attention"}}warn{{else}}danger{{end}}" data-state="{{.State}}" aria-hidden="true"></span>{{.Name}}</a>{{end}}
   </nav>
+ {{if and .CanManage .Fleet}}<div data-remote-fleet class="rw-tools"></div>{{end}}
 
   {{if .Fleet}}
   <header class="page-heading page-head fleet-heading">

@@ -11,6 +11,7 @@ import (
 
 func (a *App) routes() http.Handler {
 	mux := newDeclaredRouteMux()
+	a.workspaceRoutes(mux)
 	mux.Handle("POST /workflow/delete", a.requirePermission(identity.PermissionManageExecution, http.HandlerFunc(a.workflowDelete)))
 	mux.Handle("GET /workflow/logs/{id}", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.workflowLogs)))
 	mux.Handle("GET /workflow", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.workflowPage)))
@@ -543,6 +544,9 @@ func (a *App) routes() http.Handler {
 			http.Error(response, "invalid trusted proxy headers", http.StatusBadRequest)
 			return
 		}
+		if a.serveForwardOrigin(response, request) {
+			return
+		}
 		if !a.validRequestHost(request.Host) {
 			http.Error(response, "request host is not allowed", http.StatusMisdirectedRequest)
 			return
@@ -580,6 +584,18 @@ func (a *App) routes() http.Handler {
 				http.Error(response, webText(resolveWebLocale(request), "updates.validation_write_blocked"), http.StatusServiceUnavailable)
 			}
 			return
+		}
+		if request.URL.Path == "/remote/terminal" || request.URL.Path == "/remote/client" {
+			mux.ServeHTTP(response, request)
+			return
+		}
+		if request.Method == "POST" && (strings.HasPrefix(request.URL.Path, "/resources/files/") || strings.HasPrefix(request.URL.Path, "/resources/databases/")) {
+			finish, e := a.remoteWrites.Begin()
+			if e != nil {
+				http.Error(response, e.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			defer finish()
 		}
 		pageResponse := &pageResponseWriter{ResponseWriter: response}
 		mux.ServeHTTP(pageResponse, request)

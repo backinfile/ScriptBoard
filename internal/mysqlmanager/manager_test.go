@@ -305,7 +305,11 @@ type restoreRunner struct {
 	failImportAt int
 }
 
-func (runner *restoreRunner) Run(_ context.Context, executable string, _ []string, stdin io.Reader, stdout, _ io.Writer) error {
+func (runner *restoreRunner) Run(_ context.Context, executable string, args []string, stdin io.Reader, stdout, _ io.Writer) error {
+	if len(args) == 1 && args[0] == "--version" {
+		_, err := io.WriteString(stdout, "MySQL client")
+		return err
+	}
 	if executable == "mysqldump" {
 		_, _ = io.WriteString(stdout, runner.dumpOutput)
 		return nil

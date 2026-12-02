@@ -412,6 +412,15 @@ func (a *App) executeMySQLSQL(response http.ResponseWriter, request *http.Reques
 	} else {
 		state.Result = &result
 	}
+	if strings.Contains(request.Header.Get("Accept"), "application/json") {
+		if err != nil {
+			http.Error(response, state.Error, http.StatusBadRequest)
+			return
+		}
+		response.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(response).Encode(result)
+		return
+	}
 	query := request.URL.Query()
 	query.Set("instance", instanceID)
 	query.Set("tab", "sql")
@@ -444,10 +453,17 @@ func mysqlOperationContext(base context.Context, request *http.Request) context.
 }
 
 func (a *App) startMySQLBackgroundOperation(request *http.Request, action, target string, operation func(context.Context)) {
+	// Acquire before launching the job so a handoff cannot race its first database write.
+	finish, e := a.remoteWrites.Begin()
+	if e != nil {
+		a.recordAuditForRequest(request, action, target, "blocked")
+		return
+	}
 	operationContext := mysqlOperationContext(a.mysqlContext, request)
 	a.mysqlWG.Add(1)
 	go func() {
 		defer a.mysqlWG.Done()
+		defer finish()
 		operation(operationContext)
 	}()
 	a.recordAuditForRequest(request, action, target, "accepted")

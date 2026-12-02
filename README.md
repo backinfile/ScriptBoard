@@ -15,6 +15,14 @@ ScriptBoard 适合个人服务器、小团队工具机和内部运维主机。�
 
 ![ScriptBoard 机器状态](./docs/images/readme/overview-zh.png)
 
+## 远程工作台
+
+在 **远程 → 主机管理** 新建 SSH 身份和主机，点击「测试连接」核对指纹，再打开终端。可导入 OpenSSH 配置、保存分屏布局、使用命令片段，在 SFTP 双栏间复制文件，或为主机启用监控和阈值告警。数据库页可为 MySQL/MariaDB、Redis 和 PostgreSQL 选择直连或 SSH 跳板。
+
+**远程 → 端口转发** 显示实际监听地址。设备本机的 TCP 端口使用 `scriptboard forward --url <规则提供的地址> --listen 127.0.0.1:3307`，按提示输入票据。WSS 可用 `--ca` 指定私有 CA 证书。服务端本地转发与 SOCKS 监听 ScriptBoard 主机，反向转发监听 SSH 主机。浏览器站点使用独立域名，设置 `SCRIPTBOARD_FORWARD_BASE_URL`（例如 `https://sites.example.net`），将该域名的通配子域名指向 ScriptBoard；本机开发可直接使用 `*.localhost`。
+
+Web 与 CLI 支持 HTTP/WS 或 HTTPS/WSS，数据库与转发站点可按目标选择明文或 TLS。显式跳过证书校验会带来中间人攻击风险。受管版本可在 **设置 → 更新** 后台下载，准备好后确认重启安装。
+
 ## 主要功能
 
 - 浏览、搜索、预览、编辑、上传和下载文件；上传结果逐项显示新创建、已覆盖或已重命名；通过“跳转”输入路径或搜索当前目录、子目录及全部主机位置，自动进入文件所在分页并高亮定位

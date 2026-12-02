@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"scriptboard/internal/recordnote"
+	"scriptboard/internal/remoteworkspace"
 	"scriptboard/internal/secretstore"
 )
 
@@ -95,6 +96,7 @@ type Backend interface {
 }
 
 type Options struct {
+	Workspace   *remoteworkspace.Service
 	DB          *sql.DB
 	StateRoot   string
 	SecretStore *secretstore.Store
@@ -128,7 +130,7 @@ func New(options Options) (*Manager, error) {
 			}
 		}
 		store := newCredentialStore(options.StateRoot, vault)
-		manager.backend = &localBackend{credentials: store}
+		manager.backend = &localBackend{credentials: store, workspace: options.Workspace}
 	}
 	return manager, nil
 }

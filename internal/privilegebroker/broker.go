@@ -34,6 +34,7 @@ import (
 	"scriptboard/internal/passkey"
 	"scriptboard/internal/redismanager"
 	"scriptboard/internal/registrymonitor"
+	"scriptboard/internal/remoteworkspace"
 	"scriptboard/internal/secretredaction"
 	"scriptboard/internal/servicelogs"
 	"scriptboard/internal/statebackup"
@@ -411,6 +412,7 @@ type KubeconfigService interface {
 }
 
 type ServerOptions struct {
+	Workspace      *remoteworkspace.Service
 	Listener       net.Listener
 	Updates        *updatepkg.Manager
 	VerifyPeer     func(net.Conn) error
@@ -436,6 +438,7 @@ type ServerOptions struct {
 }
 
 type Server struct {
+	workspace      *remoteworkspace.Service
 	listener       net.Listener
 	updates        *updatepkg.Manager
 	verifyPeer     func(net.Conn) error
@@ -484,6 +487,7 @@ type capabilityBinding struct {
 }
 
 type wireRequest struct {
+	Workspace             *remoteworkspace.Request `json:"workspace,omitempty"`
 	Version               int                      `json:"version"`
 	Operation             string                   `json:"operation"`
 	RequestID             string                   `json:"request_id"`
@@ -518,6 +522,7 @@ type wireRequest struct {
 }
 
 type wireResponse struct {
+	Workspace            json.RawMessage           `json:"workspace,omitempty"`
 	Update               *updatepkg.Operation      `json:"update,omitempty"`
 	Status               string                    `json:"status"`
 	Capability           string                    `json:"capability,omitempty"`
@@ -557,7 +562,7 @@ func NewServer(options ServerOptions) (*Server, error) {
 		errorLogger = log.New(io.Discard, "", 0)
 	}
 	return &Server{
-		listener: options.Listener, updates: options.Updates, verifyPeer: options.VerifyPeer, authorizer: options.Authorizer,
+		workspace: options.Workspace, listener: options.Listener, updates: options.Updates, verifyPeer: options.VerifyPeer, authorizer: options.Authorizer,
 		executor: options.Executor, auditor: options.Auditor, checkpoint: options.Checkpoint, mfa: options.MFA, passkeys: options.Passkeys, remoteWebsites: options.RemoteWebsites, mysql: options.MySQL, redis: options.Redis, hostFiles: options.HostFiles, stateBackups: options.StateBackups, registry: options.Registry, applications: options.Applications, kubernetes: options.Kubernetes, kubeconfigs: options.Kubeconfigs, hostSecurity: options.HostSecurity, serviceLogs: options.ServiceLogs, errorLogger: errorLogger, now: now,
 		capabilities: make(map[string]capabilityBinding), done: make(chan struct{}),
 		mfaVerifyFailures: make(map[string]mfaVerifyFailure),
@@ -618,6 +623,11 @@ func (server *Server) handle(connection net.Conn) {
 	if err := validateWireRequest(request); err != nil {
 		server.logOperationFailure(request, "protocol", "request_invalid", err)
 		writeWireResponse(connection, wireResponse{Status: statusError, ErrorCode: "request_invalid", Message: err.Error()})
+		return
+	}
+	if request.Operation == workspaceOperation || request.Operation == workspaceStream {
+		_ = connection.SetDeadline(time.Now().Add(45 * time.Second))
+		server.handleWorkspace(connection, request)
 		return
 	}
 	if request.Operation == operationGitProject {
@@ -1264,6 +1274,9 @@ func (client *Client) call(ctx context.Context, request wireRequest) (wireRespon
 		}
 	}()
 	deadline := time.Now().Add(defaultCallDeadline)
+	if request.Operation == workspaceOperation {
+		deadline = time.Now().Add(45 * time.Second)
+	}
 	if request.Operation == operationUpdatePrepare {
 		deadline = time.Now().Add(updatePrepareDeadline)
 	}
@@ -1303,6 +1316,12 @@ func (client *Client) call(ctx context.Context, request wireRequest) (wireRespon
 func validateWireRequest(request wireRequest) error {
 	if request.Version != ProtocolVersion || !requestIDPattern.MatchString(request.RequestID) {
 		return errors.New("version or request ID is invalid")
+	}
+	if request.Workspace != nil || request.Operation == workspaceOperation || request.Operation == workspaceStream {
+		if (request.Operation != workspaceOperation && request.Operation != workspaceStream) || request.Workspace == nil || !validCredentialSessionToken(request.SessionToken) {
+			return errors.New("invalid workspace request")
+		}
+		return nil
 	}
 	if request.Runtime != nil || isRuntimeOperation(request.Operation) {
 		return validateRuntimeRequest(request)
@@ -1616,7 +1635,8 @@ func readWireResponse(reader io.Reader) (wireResponse, error) {
 }
 
 func readBoundedJSONLine(reader io.Reader, limit int, destination any) error {
-	buffered := bufio.NewReaderSize(reader, limit+1)
+	// Start small so idle terminal polls do not reserve several MiB per frame.
+	buffered := bufio.NewReaderSize(io.LimitReader(reader, int64(limit+1)), 4096)
 	record, err := buffered.ReadBytes('\n')
 	if err != nil || len(record) <= 1 || len(record) > limit+1 {
 		return errors.New("bounded JSONL record is invalid")

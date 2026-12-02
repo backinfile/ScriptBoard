@@ -16,6 +16,7 @@ import (
 	"time"
 
 	redis "github.com/redis/go-redis/v9"
+	"scriptboard/internal/remoteworkspace"
 	"scriptboard/internal/secretstore"
 )
 
@@ -122,7 +123,10 @@ func (s *credentialStore) get(i Instance) (string, error) {
 	return r.Password, nil
 }
 
-type localBackend struct{ credentials *credentialStore }
+type localBackend struct {
+	credentials *credentialStore
+	workspace   *remoteworkspace.Service
+}
 
 func (b *localBackend) StoreCredential(_ context.Context, i Instance, p string) error {
 	return b.credentials.set(i, p)
@@ -151,6 +155,20 @@ func (b *localBackend) client(i Instance, database int) (*redis.Client, error) {
 			c.RootCAs = pool
 		}
 		o.TLSConfig = c
+	}
+	if b.workspace != nil {
+		o.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := b.workspace.DialDatabase(ctx, "redis", i.ID, addr)
+			if err != nil || o.TLSConfig == nil {
+				return conn, err
+			}
+			secure := tls.Client(conn, o.TLSConfig)
+			if err = secure.HandshakeContext(ctx); err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return secure, nil
+		}
 	}
 	return redis.NewClient(o), nil
 }

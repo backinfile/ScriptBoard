@@ -53,27 +53,40 @@ func (m *Manager) setLocalTools(ctx context.Context, settings ToolSettings) erro
 	}
 	m.mu.Lock()
 	m.dumpTool, m.clientTool = settings.DumpExecutable, settings.ClientExecutable
-	m.dumpFlavor, m.flavorTool = "", ""
+	m.toolFlavors = nil
 	m.mu.Unlock()
 	return nil
 }
 
-func (m *Manager) dumpArguments(ctx context.Context, optionPath, database string) []string {
-	settings := m.localTools()
+// Distributions may install MariaDB clients under the mysql and mysqldump names.
+func (m *Manager) toolFlavor(ctx context.Context, executable string) string {
 	m.mu.Lock()
-	flavor, flavorTool := m.dumpFlavor, m.flavorTool
+	flavor := m.toolFlavors[executable]
 	m.mu.Unlock()
-	if flavor == "" || flavorTool != settings.DumpExecutable {
-		output := &boundedBuffer{maximum: 8 << 10}
-		if err := m.runner.Run(ctx, settings.DumpExecutable, []string{"--version"}, nil, output, io.Discard); err == nil && strings.Contains(strings.ToLower(output.String()), "mariadb") {
-			flavor = "mariadb"
-		} else {
-			flavor = "mysql"
-		}
-		m.mu.Lock()
-		m.dumpFlavor, m.flavorTool = flavor, settings.DumpExecutable
-		m.mu.Unlock()
+	if flavor != "" {
+		return flavor
 	}
+	output := &boundedBuffer{maximum: 8 << 10}
+	if err := m.runner.Run(ctx, executable, []string{"--version"}, nil, output, io.Discard); err != nil {
+		if strings.Contains(strings.ToLower(filepath.Base(executable)), "mariadb") {
+			return "mariadb"
+		}
+		return "mysql"
+	}
+	flavor = "mysql"
+	if strings.Contains(strings.ToLower(output.String()), "mariadb") {
+		flavor = "mariadb"
+	}
+	m.mu.Lock()
+	if m.toolFlavors == nil {
+		m.toolFlavors = make(map[string]string)
+	}
+	m.toolFlavors[executable] = flavor
+	m.mu.Unlock()
+	return flavor
+}
+
+func dumpArguments(flavor, optionPath, database string) []string {
 	arguments := []string{"--defaults-extra-file=" + optionPath, "--single-transaction", "--quick", "--routines", "--events", "--triggers", "--no-tablespaces"}
 	if flavor != "mariadb" {
 		arguments = append(arguments, "--set-gtid-purged=OFF")

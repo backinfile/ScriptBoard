@@ -1,0 +1,639 @@
+export function connections(ui, generation) {
+  const { el, t, button, dialog, api, state, content, refresh, request } = ui;
+  const modes = {
+    local: t("服务端本地转发", "Server-side local"),
+    reverse: t("反向转发", "Reverse"),
+    socks: t("动态 SOCKS", "Dynamic SOCKS"),
+    client: t("设备本地端口（CLI）", "Device port (CLI)"),
+    web: t("浏览器站点", "Browser site"),
+  };
+  async function edit(rule = {}) {
+    const form = await dialog(
+      t("转发规则", "Forwarding rule"),
+      [
+        ["Name", t("名称", "Name"), "text", { required: true }],
+        [
+          "HostID",
+          t("SSH 主机", "SSH host"),
+          ui.hostOptions().filter((x) => x[0]),
+        ],
+        ["Kind", t("类型", "Type"), Object.entries(modes)],
+        ["Listen", t("监听地址", "Listen address")],
+        ["Target", t("目标地址", "Target address")],
+        [
+          "Scheme",
+          t("站点协议", "Site protocol"),
+          [
+            ["http", "HTTP"],
+            ["https", "HTTPS"],
+          ],
+        ],
+        [
+          "CAPEM",
+          t("站点 CA 证书（PEM）", "Site CA certificate (PEM)"),
+          "area",
+        ],
+        [
+          "SkipVerify",
+          t(
+            "跳过站点证书校验（有中间人攻击风险）",
+            "Skip site certificate verification (man-in-the-middle risk)",
+          ),
+          "checkbox",
+        ],
+        ["Auto", t("自动重连", "Auto-reconnect"), "checkbox"],
+      ],
+      {
+        HostID: state.host,
+        Kind: "local",
+        Listen: "127.0.0.1:0",
+        Target: "127.0.0.1:80",
+        Scheme: "http",
+        ...rule,
+      },
+    );
+    if (form) {
+      await api("rule.save", { Rule: { ...form, ID: rule.ID || "" } });
+      await refresh();
+    }
+  }
+  content.append(
+    button(t("新建规则", "New rule"), () => edit(), "rw-btn primary"),
+  );
+  for (const r of state.catalog.Rules) {
+    const box = el("div", undefined, "rw-panel"),
+      bar = el("div", undefined, "rw-tools");
+    box.append(
+      el("h3", r.Name),
+      el(
+        "small",
+        [
+          state.catalog.Hosts.find((h) => h.ID === r.HostID)?.Name,
+          modes[r.Kind],
+          r.Bound || r.Listen,
+          r.Target,
+          r.State,
+          r.Failure,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      ),
+      bar,
+    );
+    content.append(box);
+    bar.append(
+      button(
+        r.State === "running"
+          ? t("停止", "Stop")
+          : t("启动 / 重试", "Start / retry"),
+        async () => {
+          await api(r.State === "running" ? "rule.stop" : "rule.start", {
+            ID: r.ID,
+          });
+          await refresh();
+        },
+      ),
+      button(t("编辑", "Edit"), () => edit(r)),
+      button(t("删除", "Delete"), async () => {
+        if (
+          await dialog(
+            t("删除", "Delete") + " · " + r.Name,
+            [],
+            {},
+            t("删除", "Delete"),
+          )
+        ) {
+          await api("rule.delete", { ID: r.ID });
+          await refresh();
+        }
+      }),
+    );
+    if (r.State === "running" && ["web", "client"].includes(r.Kind))
+      bar.append(
+        button(
+          r.Kind === "web"
+            ? t("打开站点", "Open site")
+            : t("连接 CLI", "Connect CLI"),
+          async () => {
+            const win =
+              r.Kind === "web" ? window.open("about:blank", "_blank") : null;
+            if (win) win.opener = null;
+            try {
+              const data = await request("/remote/access", { ID: r.ID });
+              if (r.Kind === "web") {
+                if (win) win.location.replace(data.url);
+                else location.assign(data.url);
+              } else {
+                await dialog(
+                  t("设备本地端口", "Device-side port"),
+                  [
+                    ["uri", "URL"],
+                    ["ticket", t("连接票据", "Ticket")],
+                  ],
+                  { uri: data.url, ticket: data.ticket },
+                  t("关闭", "Close"),
+                );
+              }
+            } catch (e) {
+              win?.close();
+              throw e;
+            }
+          },
+        ),
+      );
+  }
+  let timer,
+    closed = false;
+  async function poll() {
+    if (closed) return;
+    try {
+      if (!document.hidden) {
+        const catalog = await api("catalog");
+        if (
+          !closed &&
+          state.generation === generation &&
+          JSON.stringify(catalog.Rules) !== JSON.stringify(state.catalog.Rules)
+        ) {
+          state.catalog = catalog;
+          ui.render();
+        }
+      }
+    } catch (e) {
+      if (!closed && e.name !== "AbortError") ui.message(e.message);
+    } finally {
+      if (!closed) timer = setTimeout(poll, 5000);
+    }
+  }
+  timer = setTimeout(poll, 5000);
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+  };
+}
+function chart(el, series, colors = ["#3b5bfd", "#13977c"]) {
+  const c = el("canvas", undefined, "rw-spark");
+  c.width = 640;
+  c.height = 90;
+  const ctx = c.getContext("2d");
+  series.forEach((values, i) => {
+    const max = Math.max(1, ...values),
+      min = Math.min(0, ...values);
+    ctx.strokeStyle = colors[i % colors.length];
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    values.forEach((v, j) => {
+      const x = 2 + (j / Math.max(values.length - 1, 1)) * 636,
+        y = 86 - ((v - min) / (max - min)) * 82;
+      if (j === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+  return c;
+}
+export function monitor(ui, generation) {
+  const { t, el, button, dialog, api, state, content, host } = ui;
+  let timer,
+    closed = false,
+    table = false;
+  const controls = el("div", undefined, "rw-tools"),
+    list = el("div"),
+    details = el("pre");
+  content.append(controls, list, details);
+  let latest = {};
+  const alerts = new Map();
+  async function options() {
+    const h = host();
+    if (!h) return;
+    const opt = latest[h.ID]?.Options || {};
+    const v = await dialog(
+      h.Name,
+      [
+        ["Enabled", t("后台采样", "Background monitoring"), "checkbox"],
+        ["CPU", t("CPU 阈值 %", "CPU threshold %"), "number"],
+        ["Memory", t("内存阈值 %", "Memory threshold %"), "number"],
+        ["Consecutive", t("连续次数", "Consecutive samples"), "number"],
+        ["mute", t("静默一小时", "Mute for one hour"), "checkbox"],
+      ],
+      { Enabled: true, CPU: 90, Memory: 90, Consecutive: 3, ...opt },
+    );
+    if (!v) return;
+    await api("monitor.options", {
+      HostID: h.ID,
+      Monitor: {
+        ...v,
+        MutedUntil: v.mute ? Math.floor(Date.now() / 1000) + 3600 : 0,
+      },
+    });
+    await update();
+  }
+  controls.append(
+    button(t("监控设置", "Settings"), options),
+    button(t("卡片 / 表格", "Cards / table"), () => {
+      table = !table;
+      paint();
+    }),
+    button(t("全屏", "Wallboard"), () => content.requestFullscreen()),
+    button(t("通知", "Notifications"), async () => {
+      if ("Notification" in window) await Notification.requestPermission();
+    }),
+  );
+  for (const [type, cn, en] of [
+    ["logs", "日志", "Logs"],
+    ["processes", "进程", "Processes"],
+    ["services", "服务", "Services"],
+    ["containers", "容器", "Containers"],
+  ]) {
+    controls.append(
+      button(t(cn, en), async () => {
+        if (host())
+          details.textContent = await api("monitor.detail", {
+            HostID: host().ID,
+            Name: type,
+          });
+      }),
+    );
+  }
+  controls.append(
+    button(t("服务操作", "Service control"), async () => {
+      if (!host()) return;
+      const v = await dialog(host().Name, [
+        [
+          "Name",
+          t("类型", "Type"),
+          [
+            ["services", "systemd"],
+            ["containers", "Docker"],
+          ],
+        ],
+        ["Value", t("单元或容器名", "Unit or container")],
+        [
+          "To",
+          t("动作", "Action"),
+          [
+            ["start", t("启动", "Start")],
+            ["stop", t("停止", "Stop")],
+          ],
+        ],
+      ]);
+      if (v)
+        details.textContent = await api("monitor.control", {
+          HostID: host().ID,
+          ...v,
+        });
+    }),
+  );
+  function paint() {
+    list.replaceChildren();
+    let rows = table ? el("table", undefined, "rw-data") : list;
+    if (table) list.append(rows);
+    const comparison = [];
+    for (const h of state.catalog.Hosts) {
+      const v = latest[h.ID];
+      if (!v?.Options.Enabled) continue;
+      const history = v.History || [],
+        m = history.at(-1);
+      const label = m?.Error || v.Alert || t("在线", "Online");
+      const row = el(table ? "tr" : "div", undefined, table ? "" : "rw-panel");
+      rows.append(row);
+      const values = [
+        h.Name,
+        m
+          ? m.Error
+            ? label
+            : "CPU " +
+              m.CPU.toFixed(1) +
+              "% · RAM " +
+              m.Memory.toFixed(1) +
+              "% · Disk " +
+              m.Disk.toFixed(1) +
+              "%"
+          : t("等待采样", "Awaiting sample"),
+        m
+          ? "RX " +
+            m.RX +
+            " B · TX " +
+            m.TX +
+            " B · " +
+            new Date(m.Time * 1000).toLocaleTimeString()
+          : "",
+        v.Alert,
+      ];
+      for (const text of values)
+        if (text) row.append(el(table ? "td" : "span", text));
+      if (!table && history.length)
+        row.append(
+          chart(el, [history.map((x) => x.CPU), history.map((x) => x.Memory)]),
+        );
+      comparison.push(history.map((x) => x.CPU));
+      if (
+        v.Alert &&
+        alerts.get(h.ID) !== v.Alert &&
+        window.Notification?.permission === "granted"
+      )
+        new Notification(h.Name, { body: v.Alert });
+      alerts.set(h.ID, v.Alert);
+    }
+    if (comparison.length > 1)
+      list.append(
+        el("h3", t("多主机 CPU 趋势", "CPU comparison")),
+        chart(el, comparison),
+      );
+  }
+  async function update() {
+    const data = await api("monitor.get");
+    if (!closed && state.generation === generation) {
+      latest = data;
+      paint();
+    }
+  }
+  async function poll() {
+    try {
+      await update();
+    } catch (e) {
+      if (!closed) ui.message(e.message);
+    }
+    if (!closed) timer = setTimeout(poll, 5000);
+  }
+  poll();
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+  };
+}
+export async function databases(ui, generation) {
+  const { t, el, button, dialog, api, state, content, download } = ui;
+  const list = await api("db.list");
+  if (state.generation !== generation) return;
+  const open = el(
+    "a",
+    t("MySQL / Redis 管理", "MySQL / Redis management"),
+    "rw-btn",
+  );
+  open.href = "/resources/databases";
+  content.append(open);
+  async function pg(d = {}) {
+    const v = await dialog(
+      "PostgreSQL",
+      [
+        ["Name", t("名称", "Name")],
+        ["Address", t("地址", "Address")],
+        ["Port", t("端口", "Port"), "number"],
+        ["Database", t("数据库", "Database")],
+        ["Login", t("用户名", "Username")],
+        ["Password", t("密码", "Password"), "password"],
+        ["HostID", t("SSH 主机", "SSH host"), ui.hostOptions()],
+        ["CAPath", t("CA 证书路径", "CA certificate path")],
+        [
+          "TLS",
+          "TLS",
+          [
+            ["verify-full", t("校验证书", "Verify identity")],
+            ["disable", t("明文", "Plaintext")],
+            [
+              "require",
+              t(
+                "跳过证书验证（有中间人攻击风险）",
+                "Skip certificate verification (man-in-the-middle risk)",
+              ),
+            ],
+          ],
+        ],
+      ],
+      {
+        HostID: state.host,
+        Port: 5432,
+        TLS: "verify-full",
+        Database: "postgres",
+        ...d,
+      },
+    );
+    if (v) {
+      await api("db.save", {
+        Database: { ...v, Engine: "postgres", ID: d.ID || "" },
+      });
+      ui.render();
+    }
+  }
+  content.append(button(t("新增 PostgreSQL", "New PostgreSQL"), () => pg()));
+  const queryArea = el("section", undefined, "rw-panel"),
+    tabbar = el("div", undefined, "rw-tools"),
+    editor = el("div"),
+    tabs = [];
+  let current;
+  function activate(tab) {
+    current = tab;
+    tabbar.replaceChildren();
+    for (const item of tabs) {
+      const b = button(
+        item.d.Name + " · " + (tabs.indexOf(item) + 1),
+        () => activate(item),
+        "rw-tab",
+      );
+      b.setAttribute("aria-current", String(item === tab));
+      tabbar.append(b);
+    }
+    editor.replaceChildren(tab.body);
+  }
+  function addQuery(d, objects = false) {
+    const tab = { d, body: el("div", undefined, "rw-panel"), page: 0 };
+    tabs.push(tab);
+    const query = el("textarea", undefined, "rw-area");
+    query.value = objects ? "" : "SELECT 1";
+    const schema = ui.input(t("数据库", "Database"), d.Database || "");
+    const controls = el("div", undefined, "rw-tools"),
+      result = el("div", undefined, "rw-scroll"),
+      status = el("small");
+    tab.body.append(query);
+    if (d.Engine === "mysql") tab.body.append(schema);
+    tab.body.append(controls, status, result);
+    function display() {
+      result.replaceChildren();
+      const data = tab.result;
+      if (!data) return;
+      const grid = el("table", undefined, "rw-data"),
+        head = el("tr");
+      data.Columns.forEach((c) => head.append(el("th", c)));
+      grid.append(head);
+      for (const row of data.Rows.slice(tab.page * 50, (tab.page + 1) * 50)) {
+        const line = el("tr");
+        for (const v of row)
+          line.append(el("td", v === null ? "NULL" : String(v)));
+        grid.append(line);
+      }
+      result.append(grid);
+      status.textContent =
+        d.Name +
+        " · " +
+        data.Rows.length +
+        (data.More ? "+" : "") +
+        " · " +
+        (tab.page + 1) +
+        "/" +
+        Math.max(1, Math.ceil(data.Rows.length / 50));
+    }
+    async function run(kind) {
+      tab.controller?.abort();
+      const c = new AbortController();
+      tab.controller = c;
+      status.textContent = t("执行中", "Running");
+      try {
+        let data;
+        if (d.Engine === "postgres")
+          data = await api(
+            kind === "objects" ? "db.objects" : "db.query",
+            { ID: d.ID, Value: query.value },
+            c.signal,
+          );
+        else {
+          const body = new URLSearchParams({
+            csrf_token: ui.root.dataset.csrf,
+            database: schema.value,
+            statement: query.value,
+            max_rows: "500",
+          });
+          const response = await fetch(
+            "/resources/databases/instances/" +
+              encodeURIComponent(d.ID) +
+              "/sql",
+            {
+              method: "POST",
+              body,
+              headers: { Accept: "application/json" },
+              signal: c.signal,
+            },
+          );
+          if (!response.ok) throw Error(await response.text());
+          const v = await response.json();
+          data = {
+            Columns: v.Columns || [],
+            Rows: (v.Rows || []).map((r) =>
+              r.map((x) => (x.Null ? null : x.Text)),
+            ),
+            More: v.Truncated,
+          };
+        }
+        if (tab.controller === c) {
+          tab.page = 0;
+          tab.result = data;
+          display();
+        }
+      } catch (e) {
+        if (tab.controller === c)
+          status.textContent =
+            e.name === "AbortError" ? t("已取消", "Cancelled") : e.message;
+      }
+    }
+    controls.append(
+      button(t("执行", "Run"), () => run("query"), "rw-btn primary"),
+      button(t("取消", "Cancel"), () => tab.controller?.abort()),
+      button("‹", () => {
+        tab.page = Math.max(0, tab.page - 1);
+        display();
+      }),
+      button("›", () => {
+        if (tab.result)
+          tab.page = Math.min(
+            Math.max(0, Math.ceil(tab.result.Rows.length / 50) - 1),
+            tab.page + 1,
+          );
+        display();
+      }),
+      button("CSV", () => {
+        if (!tab.result) return;
+        const q = (v) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
+        download(
+          d.Name + ".csv",
+          [tab.result.Columns, ...tab.result.Rows]
+            .map((r) => r.map(q).join(","))
+            .join("\r\n"),
+          "text/csv",
+        );
+      }),
+      button("JSON", () => {
+        if (tab.result)
+          download(
+            d.Name + ".json",
+            JSON.stringify(tab.result),
+            "application/json",
+          );
+      }),
+      button(t("图表", "Chart"), () => {
+        if (!tab.result) return;
+        const col = tab.result.Rows[0]?.findIndex(
+          (v) => v !== null && v !== "" && Number.isFinite(Number(v)),
+        );
+        if (col >= 0)
+          result.append(
+            chart(el, [tab.result.Rows.map((r) => Number(r[col]) || 0)]),
+          );
+      }),
+      button(t("关闭", "Close"), () => {
+        tab.controller?.abort();
+        tabs.splice(tabs.indexOf(tab), 1);
+        if (tabs.length) activate(tabs.at(-1));
+        else {
+          editor.replaceChildren();
+          tabbar.replaceChildren();
+        }
+      }),
+    );
+    activate(tab);
+    if (objects) run("objects");
+  }
+  for (const d of list) {
+    const row = el("div", undefined, "rw-panel"),
+      bar = el("div", undefined, "rw-tools");
+    row.append(
+      el("strong", d.Name + " · " + d.Engine),
+      el(
+        "small",
+        d.Address +
+          ":" +
+          d.Port +
+          " · " +
+          (state.catalog.Hosts.find((h) => h.ID === d.HostID)?.Name ||
+            t("直连", "Direct")),
+      ),
+      bar,
+    );
+    content.append(row);
+    if (d.Engine === "postgres") {
+      bar.append(
+        button(t("对象", "Objects"), () => addQuery(d, true)),
+        button(t("编辑", "Edit"), () => pg(d)),
+        button(t("删除", "Delete"), async () => {
+          if (await dialog(t("删除", "Delete") + " · " + d.Name, [])) {
+            await api("db.delete", { ID: d.ID });
+            ui.render();
+          }
+        }),
+      );
+    } else {
+      const a = el("a", t("打开数据库", "Open database"), "rw-btn");
+      a.href =
+        "/resources/databases?engine=" +
+        d.Engine +
+        "&instance=" +
+        encodeURIComponent(d.ID);
+      bar.append(
+        a,
+        button(t("连接方式", "Connection"), async () => {
+          const v = await dialog(
+            d.Name,
+            [["HostID", t("SSH 主机", "SSH host"), ui.hostOptions()]],
+            d,
+          );
+          if (v) {
+            await api("db.link", { Database: { ...d, ...v } });
+            ui.render();
+          }
+        }),
+      );
+    }
+    if (d.Engine !== "redis")
+      bar.append(button(t("查询标签", "Query tab"), () => addQuery(d)));
+  }
+  content.append(queryArea);
+  queryArea.append(tabbar, editor);
+}

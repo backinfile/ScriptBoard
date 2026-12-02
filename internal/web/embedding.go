@@ -17,7 +17,11 @@ func (a *App) contentSecurityPolicy(request *http.Request) string {
 		ancestors = strings.Join(origins, " ")
 	}
 	// Use the configured parents on every page, including nested custom tabs.
-	return "default-src 'self'; object-src 'none'; frame-ancestors " + ancestors + "; base-uri 'none'; form-action 'self'"
+	style := ""
+	if strings.HasPrefix(request.URL.Path, "/remote/") {
+		style = "style-src 'self' 'unsafe-inline'; "
+	}
+	return style + "default-src 'self'; object-src 'none'; frame-ancestors " + ancestors + "; base-uri 'none'; form-action 'self'"
 }
 
 func embeddingSameSite(request *http.Request, fallback http.SameSite) http.SameSite {

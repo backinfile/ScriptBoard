@@ -41,6 +41,7 @@ type ManagerConfig struct {
 }
 
 type Snapshot struct {
+	Preparation      Preparation    `json:"preparation"`
 	Build            buildinfo.Info `json:"build"`
 	InstallMode      string         `json:"install_mode"`
 	SourceID         string         `json:"source_id"`
@@ -60,6 +61,10 @@ type Snapshot struct {
 }
 
 type Manager struct {
+	prepareMu          sync.Mutex
+	progressMu         sync.Mutex
+	queued             bool
+	prepareError       string
 	managedService     ManagedService
 	stateRoot          string
 	build              buildinfo.Info
@@ -251,12 +256,17 @@ func (manager *Manager) PrepareForSession(ctx context.Context, sessionToken stri
 	return manager.Prepare(ctx)
 }
 
-func (manager *Manager) Prepare(ctx context.Context) (Operation, error) {
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
+func (manager *Manager) Prepare(ctx context.Context) (result Operation, failure error) {
 	if !manager.build.ValidRelease() {
 		return Operation{}, errors.New("development builds cannot prepare updates")
 	}
+	manager.prepareMu.Lock()
+	defer manager.prepareMu.Unlock()
+	lock, lockErr := acquireOperationLock(manager.stateRoot)
+	if lockErr != nil {
+		return Operation{}, lockErr
+	}
+	defer lock.Close()
 	metadata, err := manager.managedInstallation()
 	if err != nil {
 		return Operation{}, errors.New("only a managed service installation can apply updates")
@@ -318,9 +328,26 @@ func (manager *Manager) Prepare(ctx context.Context) (Operation, error) {
 	if source == nil {
 		return Operation{}, errors.New("the selected update source is unavailable")
 	}
+	progress := preparationFile{Preparation: Preparation{Phase: "downloading", Version: cache.Manifest.Version, Total: asset.Size}, ID: id, Asset: asset.Name, Started: time.Now()}
+	if err := writeAtomicJSON(manager.progressPath(), progress, 0o600); err != nil {
+		return Operation{}, err
+	}
+	defer func() {
+		if failure != nil {
+			progress.Phase = "failed"
+			progress.Error = secretredaction.String(failure.Error())
+		} else {
+			progress.Phase = "prepared"
+			progress.Received = asset.Size
+		}
+		_ = writeAtomicJSON(manager.progressPath(), progress, 0o600)
+	}()
 	if err := source.Download(ctx, downloadURL, archivePath, asset); err != nil {
 		return Operation{}, err
 	}
+	progress.Phase = "verifying"
+	progress.Received = asset.Size
+	_ = writeAtomicJSON(manager.progressPath(), progress, 0o600)
 	extractedPath := filepath.Join(root, "extracted")
 	if err := ExtractArchive(archivePath, extractedPath, asset.UnpackedSize); err != nil {
 		return Operation{}, err
@@ -471,7 +498,7 @@ func copyExecutableAtomic(source, target string) error {
 }
 
 func (manager *Manager) snapshotLocked() Snapshot {
-	snapshot := Snapshot{Build: manager.build, CheckEnabled: manager.checkEnabled, InstallMode: "portable", SourceID: manager.selectedSource}
+	snapshot := Snapshot{Preparation: manager.downloadProgress(), Build: manager.build, CheckEnabled: manager.checkEnabled, InstallMode: "portable", SourceID: manager.selectedSource}
 	snapshot.LastError = manager.lastError
 	if !manager.build.ValidRelease() {
 		snapshot.InstallMode = "development"

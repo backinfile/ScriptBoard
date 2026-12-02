@@ -188,6 +188,15 @@ func (m *Manager) runBackup(ctx context.Context, operation Operation, instance I
 }
 
 func (m *Manager) beginOperation(ctx context.Context, kind, instanceID, database string, actor Actor, planIDs ...string) (Operation, context.Context, func(), error) {
+	release := func() {}
+	if m.workspace != nil {
+		var e error
+		release, e = m.workspace.Writes.Begin()
+		if e != nil {
+			return Operation{}, ctx, func() {}, e
+		}
+	}
+	defer release()
 	m.mu.Lock()
 	if active := m.active[instanceID]; active != "" {
 		m.mu.Unlock()

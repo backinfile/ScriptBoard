@@ -68,6 +68,7 @@ import (
 	"scriptboard/internal/recordnote"
 	"scriptboard/internal/redismanager"
 	"scriptboard/internal/registryconnection"
+	"scriptboard/internal/remoteworkspace"
 	"scriptboard/internal/runcontrol"
 	"scriptboard/internal/runmanager"
 	"scriptboard/internal/scheduler"
@@ -546,6 +547,12 @@ func deletePasskeyWithContext(ctx context.Context, store PasskeyStore, userID, c
 }
 
 type App struct {
+	remoteLocal               *remoteworkspace.Service
+	remoteWrites              remoteworkspace.WriteGate
+	remoteApplying            atomic.Bool
+	remoteMaintenanceMu       sync.Mutex
+	remoteMaintenanceRelease  func()
+	remoteAccess              remoteAccessStore
 	gitJobs                   *gitJobs
 	workflowEngine            *workflow.Engine
 	memorySettingsMu          sync.Mutex
@@ -773,6 +780,10 @@ func Open(config Config) (*App, error) {
 		requestRestart:      config.RequestRestart,
 		instanceID:          fmt.Sprintf("%d-%x", os.Getpid(), time.Now().UnixNano()),
 	}
+	if brokerClient == nil {
+		application.remoteLocal = remoteworkspace.New(db, credentialStore)
+		application.remoteLocal.Notify = func(id, state string) { application.recordAudit("remote_monitor_"+state, id, state, "monitor") }
+	}
 	if application.serviceLogs == nil {
 		if brokerClient != nil {
 			application.serviceLogs = privilegebroker.NewRemoteServiceLogs(brokerClient)
@@ -855,14 +866,14 @@ func Open(config Config) (*App, error) {
 		SourceRequestsPerMinute: 60, SourceConcurrent: 8, GlobalRequestsPerMinute: 600, GlobalConcurrent: 32,
 	})
 	application.externalLimit = externaltrigger.NewLimiter(externaltrigger.LimiterOptions{RequestsPerMinute: 60, Concurrent: 4})
-	application.mysql, err = mysqlmanager.New(mysqlmanager.Options{DB: db, StateRoot: stateRoot, SecretStore: credentialStore, Backend: config.MySQLBackend, Audit: func(event mysqlmanager.AuditEvent) {
+	application.mysql, err = mysqlmanager.New(mysqlmanager.Options{Workspace: application.remoteLocal, DB: db, StateRoot: stateRoot, SecretStore: credentialStore, Backend: config.MySQLBackend, Audit: func(event mysqlmanager.AuditEvent) {
 		application.recordAuditWithActor(event.Action, event.Target, event.Result, "mysqlmanager", event.Actor.UserID, event.Actor.Username, "")
 	}})
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize MySQL management module: %w", err)
 	}
-	application.redis, err = redismanager.New(redismanager.Options{DB: db, StateRoot: stateRoot, SecretStore: credentialStore, Backend: config.RedisBackend})
+	application.redis, err = redismanager.New(redismanager.Options{Workspace: application.remoteLocal, DB: db, StateRoot: stateRoot, SecretStore: credentialStore, Backend: config.RedisBackend})
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize Redis management module: %w", err)
@@ -1290,12 +1301,16 @@ func (a *App) beginUpdateMaintenance() (int, bool) {
 }
 
 func (a *App) endUpdateMaintenance() {
+	a.releaseRemoteMaintenance()
 	a.runs.LeaveMaintenance()
 	a.scheduler.Resume()
 }
 
 // Normal startup and a successful update must bring up the same workers.
 func (a *App) startBackgroundWork(localMySQL bool) error {
+	if a.remoteLocal != nil {
+		a.remoteLocal.Start()
+	}
 	if err := a.workflowEngine.Start(a.updateContext); err != nil {
 		return fmt.Errorf("initialize workflow: %w", err)
 	}
@@ -1719,6 +1734,10 @@ func (a *App) applyStartupCredentials(username, passwordFile string) error {
 }
 
 func (a *App) Close() error {
+	a.releaseRemoteMaintenance()
+	if a.remoteLocal != nil {
+		a.remoteLocal.Close()
+	}
 	if a.updateCancel != nil {
 		a.updateCancel()
 		a.updateValidationWG.Wait()
@@ -2408,11 +2427,11 @@ func safeWebErrorMessage(message string) string {
 	return strings.TrimSpace(string(clean))
 }
 
-var appCSS = mustWebAsset("ui/assets/app.css") + "\n" + mustWebAsset("ui/assets/file-jump.css") + "\n" + mustWebAsset("ui/assets/registries.css") + "\n" + mustWebAsset("ui/assets/resource-workspace.css") + "\n" + mustWebAsset("ui/assets/git-projects.css") + "\n" + mustWebAsset("ui/assets/kubernetes-monitor.css")
+var appCSS = mustWebAsset("ui/assets/app.css") + "\n" + mustWebAsset("ui/assets/file-jump.css") + "\n" + mustWebAsset("ui/assets/registries.css") + "\n" + mustWebAsset("ui/assets/resource-workspace.css") + "\n" + mustWebAsset("ui/assets/git-projects.css") + "\n" + mustWebAsset("ui/assets/kubernetes-monitor.css") + "\n" + mustWebAsset("ui/assets/remote-workspace.css")
 
 var workbenchJS = mustWebAsset("ui/assets/workbench.js")
 
-var appJS = mustWebAsset("ui/assets/kubernetes-topology.js") + "\n" + mustWebAsset("ui/assets/file-jump.js") + "\n" + mustWebAsset("ui/assets/app.js") + "\n" + mustWebAsset("ui/assets/registries.js") + "\n" + mustWebAsset("ui/assets/registry-card-tree.js") + "\n" + mustWebAsset("ui/assets/git-projects.js")
+var appJS = mustWebAsset("ui/assets/kubernetes-topology.js") + "\n" + mustWebAsset("ui/assets/file-jump.js") + "\n" + mustWebAsset("ui/assets/app.js") + "\n" + mustWebAsset("ui/assets/registries.js") + "\n" + mustWebAsset("ui/assets/registry-card-tree.js") + "\n" + mustWebAsset("ui/assets/git-projects.js") + "\n" + mustWebAsset("ui/assets/remote-loader.js") + "\n" + mustWebAsset("ui/assets/remote-update.js")
 
 var markdownItJS = mustWebAsset("ui/assets/markdown-it.min.js")
 

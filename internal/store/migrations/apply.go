@@ -16,6 +16,7 @@ import (
 	"scriptboard/internal/mcpaccess"
 	"scriptboard/internal/mysqlmanager"
 	"scriptboard/internal/redismanager"
+	"scriptboard/internal/remoteworkspace"
 	storesqlite "scriptboard/internal/store/sqlite"
 	"scriptboard/internal/websitemonitor"
 	"scriptboard/internal/workbench"
@@ -48,6 +49,7 @@ func Apply(db *sql.DB, schemaVersion int, options Options) error {
 		statements []string
 	}{
 		{name: "SQLite", statements: baseSchemaStatements},
+		{name: "Remote workspace", statements: remoteworkspace.SchemaStatements},
 		{name: "Workflow SQLite", statements: workflow.SchemaStatements},
 		{name: "Git project SQLite", statements: gitproject.SchemaStatements},
 		{name: "Inspiration space SQLite", statements: workbench.SchemaStatements},
@@ -66,6 +68,11 @@ func Apply(db *sql.DB, schemaVersion int, options Options) error {
 			if _, err := migration.Exec(statement); err != nil {
 				return fmt.Errorf("initialize %s schema: %w", schema.name, err)
 			}
+		}
+	}
+	for _, engine := range []string{"mysql", "redis"} {
+		if _, err := migration.Exec("CREATE TRIGGER IF NOT EXISTS remote_" + engine + "_unlink AFTER DELETE ON " + engine + "_instances BEGIN DELETE FROM remote_database_links WHERE engine='" + engine + "' AND instance_id=OLD.id; END"); err != nil {
+			return err
 		}
 	}
 	if schemaVersion >= 20 && schemaVersion <= 71 {

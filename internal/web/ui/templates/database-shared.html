@@ -1,7 +1,7 @@
 {{define "database-header"}}
 <header class="page-heading mysql-page-heading database-page-heading resource-page-heading">
   <div><p class="page-eyebrow">{{t .Locale "database.eyebrow"}}</p><h1>{{t .Locale "database.title"}}</h1><p>{{t .Locale "database.description"}}</p></div>
-  <div class="mysql-heading-actions">
+  <div class="mysql-heading-actions"><a class="button" href="/remote/databases"><span data-lucide="database" aria-hidden="true"></span>SSH / PostgreSQL</a>
     <details class="mysql-drawer">
       <summary class="button"><span data-lucide="settings-2" aria-hidden="true"></span>{{t .Locale "mysql.settings"}}</summary>
       <div class="mysql-drawer-layer"><a class="mysql-drawer-scrim" href="/resources/databases" aria-label="{{t .Locale "common.close"}}" data-mysql-drawer-close></a><section class="mysql-drawer-sheet" role="dialog" aria-modal="true" aria-labelledby="mysql-settings-title" tabindex="-1">

@@ -2,6 +2,9 @@ package web
 
 func init() {
 	for key, value := range map[string]localizedMessage{
+		"nav.remote": {"远程", "Remote"}, "remote.hosts": {"主机管理", "Hosts"}, "remote.forwards": {"端口转发", "Port forwarding"},
+		"remote.restart_impact":       {"重启涉及的连接和传输", "Connections and transfers affected by restart"},
+		"updates.downloading":         {"正在准备更新", "Preparing update"},
 		"nav.git_projects":            {"Git 项目", "Git projects"},
 		"git.add":                     {"添加项目", "Add project"},
 		"git.project":                 {"项目", "Project"},

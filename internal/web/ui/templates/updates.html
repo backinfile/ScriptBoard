@@ -30,6 +30,8 @@
         <div><dt>{{t .Locale "updates.active_runs"}}</dt><dd>{{.ActiveRuns}}</dd></div>
       </dl></details>
       {{if .Capability}}<aside class="inline-notice"><span data-lucide="info" aria-hidden="true"></span><p>{{.Capability}}</p></aside>{{end}}
+      {{if or .RemoteActivity.Terminals .RemoteActivity.Forwards .RemoteActivity.Uploads}}<p class="inline-notice">{{t .Locale "remote.restart_impact"}} · SSH {{.RemoteActivity.Terminals}} · {{t .Locale "remote.forwards"}} {{.RemoteActivity.Forwards}} · SFTP {{.RemoteActivity.Uploads}}</p>{{end}}
+      {{if .Snapshot.Preparation.Error}}<p class="field-error">{{.Snapshot.Preparation.Error}}</p>{{end}}
       {{if .Snapshot.LastError}}<aside class="inline-notice inline-notice--danger"><span data-lucide="triangle-alert" aria-hidden="true"></span><p>{{.Snapshot.LastError}}</p></aside>{{end}}
       {{if .Snapshot.Latest}}
       <section class="settings-block">
@@ -37,7 +39,8 @@
         {{if .LatestAsset}}<p><code>{{.LatestAsset}}</code> · {{.LatestSize}}</p>{{end}}
         {{if .Snapshot.ReleaseNotes}}<pre class="update-release-notes">{{.Snapshot.ReleaseNotes}}</pre>{{end}}
         {{if and .Snapshot.UpdateAvailable .Snapshot.CanApply}}
-          {{if .Prepared}}
+          {{if or (eq .Snapshot.Preparation.Phase "downloading") (eq .Snapshot.Preparation.Phase "verifying") (eq .Snapshot.Preparation.Phase "queued")}}<div data-remote-update-progress role="status"><span>{{t .Locale "updates.downloading"}}</span> <progress max="{{.Snapshot.Preparation.Total}}" value="{{.Snapshot.Preparation.Received}}"></progress></div>
+          {{else if .Prepared}}
           <form method="post" action="/settings/updates/apply" data-update-apply data-confirm="{{t .Locale "updates.apply_confirm"}}">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="operation_id" value="{{.PreparedID}}">
             <button class="button button--primary" type="submit" name="confirm" value="yes" {{if gt .ActiveRuns 0}}disabled{{end}}><span data-lucide="power" aria-hidden="true"></span>{{t .Locale "updates.apply"}}</button>

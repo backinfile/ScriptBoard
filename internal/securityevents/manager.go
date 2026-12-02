@@ -304,6 +304,12 @@ func (manager *Manager) detect(event auditlog.CommittedEvent, now time.Time) []A
 func NotificationFor(event auditlog.CommittedEvent) *Notification {
 	action := strings.ToLower(event.Event.Action)
 	switch action {
+	case "remote_monitor_threshold", "remote_monitor_offline", "remote_monitor_recovered":
+		severity := "high"
+		if action == "remote_monitor_recovered" {
+			severity = "info"
+		}
+		return &Notification{Template: "remote-host-monitor-v1", Severity: severity, Title: "SSH host monitor", Summary: "Review host metrics in ScriptBoard.", ResourceID: event.Event.Target, State: event.Event.Result}
 	case "website_monitor_down":
 		return &Notification{Template: "website-monitor-result-v1", Severity: "high", Title: "Website monitor confirmed an outage", Summary: "Two consecutive checks failed. Review the current incident in ScriptBoard.", ResourceID: event.Event.Target, State: "down"}
 	case "website_monitor_recovered":

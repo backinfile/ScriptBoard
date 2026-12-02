@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"scriptboard/internal/remoteworkspace"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 )
 
 type updatesPageData struct {
+	RemoteActivity     remoteworkspace.Activity
 	Snapshot           updatepkg.Snapshot
 	CSRFToken          string
 	Locale             webLocale
@@ -53,6 +55,11 @@ func (a *App) updatesPage(response http.ResponseWriter, request *http.Request) {
 		ShowSourceDrawer:   request.URL.Query().Get("sources") == "1",
 		CanRestartService:  a.requestRestart != nil,
 		RestartRequested:   request.URL.Query().Get("restarting") == "1",
+	}
+	if a.remoteLocal != nil || a.memoryBroker != nil {
+		if b, e := a.workspaceCall(request.Context(), current, remoteworkspace.Request{Action: "activity"}); e == nil {
+			_ = json.Unmarshal(b, &data.RemoteActivity)
+		}
 	}
 	data.Sources, data.SourceName = updateSourcesForWeb(locale, a.updates.Sources(), snapshot.SourceID)
 	switch snapshot.InstallMode {
@@ -191,13 +198,13 @@ func (a *App) prepareUpdate(response http.ResponseWriter, request *http.Request)
 		return
 	}
 	current := request.Context().Value(sessionContextKey).(session)
-	operation, err := a.updates.PrepareForSession(request.Context(), current.rawToken)
+	err := a.updates.QueuePreparation(a.updateContext, current.rawToken)
 	if err != nil {
 		a.recordAuditForRequest(request, "update_prepare_failed", "stable", "failed")
 		http.Error(response, webText(locale, "updates.prepare_failed")+": "+err.Error(), http.StatusConflict)
 		return
 	}
-	a.recordAuditForRequest(request, "update_prepare_started", operation.TargetVersion, "succeeded")
+	a.recordAuditForRequest(request, "update_prepare_started", "stable", "accepted")
 	http.Redirect(response, request, "/settings/updates", http.StatusSeeOther)
 }
 
@@ -208,12 +215,28 @@ func (a *App) applyUpdate(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	operationID := request.FormValue("operation_id")
+	// Only the request holding the handoff may release the shared write gate.
+	if !a.remoteApplying.CompareAndSwap(false, true) {
+		http.Error(response, "update installation already in progress", http.StatusConflict)
+		return
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			a.remoteApplying.Store(false)
+		}
+	}()
 	active, entered := a.beginUpdateMaintenance()
 	if !entered {
 		http.Error(response, fmt.Sprintf(webText(locale, "updates.active_runs_error"), active), http.StatusConflict)
 		return
 	}
 	current := request.Context().Value(sessionContextKey).(session)
+	if err := a.drainRemoteWrites(request.Context(), current); err != nil {
+		a.endUpdateMaintenance()
+		http.Error(response, err.Error(), http.StatusConflict)
+		return
+	}
 	operation, err := a.updates.Handoff(request.Context(), operationID, current.rawToken)
 	if err != nil {
 		a.endUpdateMaintenance()
@@ -221,6 +244,7 @@ func (a *App) applyUpdate(response http.ResponseWriter, request *http.Request) {
 		http.Error(response, webText(locale, "updates.handoff_failed")+": "+err.Error(), http.StatusConflict)
 		return
 	}
+	handedOff = true
 	a.signalUpdateResults()
 	a.recordAuditForRequest(request, "update_apply_requested", operation.TargetVersion, "succeeded")
 	response.Header().Set("Connection", "close")

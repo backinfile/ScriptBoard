@@ -65,18 +65,23 @@ func (m *Manager) ExecutionBackend() Backend {
 // same capability-safe interface used by the managed deployment backend.
 type localBackend struct{ manager *Manager }
 
-func (m *Manager) clientOptionFile(instance Instance) (string, func(), error) {
+func (m *Manager) clientOptionFile(ctx context.Context, instance Instance, flavor string) (string, func(), error) {
 	password, err := m.secrets.getForInstance(instance)
+	if err != nil {
+		return "", func() {}, err
+	}
+	instance, release, err := m.toolEndpoint(ctx, instance, flavor)
 	if err != nil {
 		return "", func() {}, err
 	}
 	directory := filepath.Join(m.stateRoot, "secrets")
 	file, err := os.CreateTemp(directory, ".mysql-client-*.cnf")
 	if err != nil {
+		release()
 		return "", func() {}, err
 	}
 	path := file.Name()
-	cleanup := func() { _ = os.Remove(path) }
+	cleanup := func() { release(); _ = os.Remove(path) }
 	_ = file.Chmod(0o600)
 	escape := func(value string) string {
 		value = strings.ReplaceAll(value, "\\", "\\\\")
@@ -84,10 +89,14 @@ func (m *Manager) clientOptionFile(instance Instance) (string, func(), error) {
 		value = strings.ReplaceAll(value, "\r", "\\r")
 		return strings.ReplaceAll(value, "\"", "\\\"")
 	}
-	sslMode := map[TLSMode]string{TLSDisabled: "DISABLED", TLSPreferred: "PREFERRED", TLSRequired: "REQUIRED", TLSVerifyIdentity: "VERIFY_IDENTITY"}[instance.TLSMode]
-	body := fmt.Sprintf("[client]\nhost=\"%s\"\nport=%d\nuser=\"%s\"\npassword=\"%s\"\nssl-mode=%s\n",
-		escape(instance.Host), instance.Port, escape(instance.Username), escape(password), sslMode)
-	if instance.CAPath != "" {
+	body := fmt.Sprintf("[client]\nprotocol=tcp\nhost=\"%s\"\nport=%d\nuser=\"%s\"\npassword=\"%s\"\n",
+		escape(instance.Host), instance.Port, escape(instance.Username), escape(password))
+	if flavor == "mariadb" {
+		body += map[TLSMode]string{TLSDisabled: "skip-ssl\n", TLSPreferred: "ssl\nskip-ssl-verify-server-cert\n", TLSVerifyIdentity: "ssl\nssl-verify-server-cert\n"}[instance.TLSMode]
+	} else {
+		body += "ssl-mode=" + map[TLSMode]string{TLSDisabled: "DISABLED", TLSPreferred: "PREFERRED", TLSRequired: "REQUIRED", TLSVerifyIdentity: "VERIFY_IDENTITY"}[instance.TLSMode] + "\n"
+	}
+	if instance.TLSMode == TLSVerifyIdentity && instance.CAPath != "" {
 		body += "ssl-ca=\"" + escape(instance.CAPath) + "\"\n"
 	}
 	if _, err := io.WriteString(file, body); err != nil {
@@ -241,7 +250,9 @@ func (backend *localBackend) Dump(ctx context.Context, instance Instance, databa
 		return DumpResult{}, removeErr
 	}
 	defer os.Remove(temporaryPath)
-	optionPath, cleanup, err := manager.clientOptionFile(instance)
+	executable := manager.localTools().DumpExecutable
+	flavor := manager.toolFlavor(ctx, executable)
+	optionPath, cleanup, err := manager.clientOptionFile(ctx, instance, flavor)
 	if err != nil {
 		return DumpResult{}, err
 	}
@@ -260,7 +271,7 @@ func (backend *localBackend) Dump(ctx context.Context, instance Instance, databa
 	}
 	compressed := gzip.NewWriter(output)
 	stderr := &boundedBuffer{maximum: 64 << 10}
-	runErr := manager.runner.Run(ctx, manager.localTools().DumpExecutable, manager.dumpArguments(ctx, optionPath, database), nil, compressed, stderr)
+	runErr := manager.runner.Run(ctx, executable, dumpArguments(flavor, optionPath, database), nil, compressed, stderr)
 	closeErr := compressed.Close()
 	if syncErr := output.Sync(); closeErr == nil {
 		closeErr = syncErr
@@ -317,7 +328,8 @@ func (*localBackend) DeleteArtifact(_ context.Context, path string) error {
 
 func (backend *localBackend) Import(ctx context.Context, instance Instance, target, sourcePath string) error {
 	manager := backend.manager
-	optionPath, cleanup, err := manager.clientOptionFile(instance)
+	executable := manager.localTools().ClientExecutable
+	optionPath, cleanup, err := manager.clientOptionFile(ctx, instance, manager.toolFlavor(ctx, executable))
 	if err != nil {
 		return err
 	}
@@ -337,7 +349,7 @@ func (backend *localBackend) Import(ctx context.Context, instance Instance, targ
 		input = compressed
 	}
 	stderr := &boundedBuffer{maximum: 64 << 10}
-	if err := manager.runner.Run(ctx, manager.localTools().ClientExecutable, mysqlImportArguments(optionPath, target), input, io.Discard, stderr); err != nil {
+	if err := manager.runner.Run(ctx, executable, mysqlImportArguments(optionPath, target), input, io.Discard, stderr); err != nil {
 		password, _ := manager.secrets.getForInstance(instance)
 		return fmt.Errorf("mysql import failed: %w%s", err, sanitizedCommandError(stderr.String(), password, optionPath))
 	}

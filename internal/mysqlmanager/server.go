@@ -9,7 +9,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"scriptboard/internal/remoteworkspace"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +67,8 @@ type queryDatabaseServer interface {
 }
 
 type mysqlDatabaseServer struct {
-	tlsNames sync.Map
+	workspace *remoteworkspace.Service
+	tlsNames  sync.Map
 }
 
 func (m *Manager) TestInstance(ctx context.Context, id string) (ConnectionTest, error) {
@@ -565,7 +568,7 @@ func (server *mysqlDatabaseServer) NonTransactionalTables(ctx context.Context, i
 func (server *mysqlDatabaseServer) open(instance Instance, password string) (*sql.DB, error) {
 	config := mysql.NewConfig()
 	config.User, config.Passwd = instance.Username, password
-	config.Net, config.Addr = "tcp", fmt.Sprintf("%s:%d", instance.Host, instance.Port)
+	config.Net, config.Addr = "tcp", net.JoinHostPort(instance.Host, strconv.Itoa(instance.Port))
 	config.ParseTime, config.Timeout, config.ReadTimeout, config.WriteTimeout = true, 10*time.Second, 30*time.Second, 30*time.Second
 	switch instance.TLSMode {
 	case TLSDisabled:
@@ -595,7 +598,16 @@ func (server *mysqlDatabaseServer) open(instance Instance, password string) (*sq
 	default:
 		return nil, errors.New("invalid MySQL TLS mode")
 	}
-	return sql.Open("mysql", config.FormatDSN())
+	if server.workspace != nil {
+		config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return server.workspace.DialDatabase(ctx, "mysql", instance.ID, addr)
+		}
+	}
+	connector, err := mysql.NewConnector(config)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(connector), nil
 }
 
 func quoteIdentifier(value string) string { return "`" + strings.ReplaceAll(value, "`", "``") + "`" }

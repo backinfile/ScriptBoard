@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"scriptboard/internal/recordnote"
+	"scriptboard/internal/remoteworkspace"
 	"scriptboard/internal/secretstore"
 )
 
@@ -50,6 +51,7 @@ type InstanceInput struct {
 }
 
 type Options struct {
+	Workspace        *remoteworkspace.Service
 	DB               *sql.DB
 	StateRoot        string
 	BackupRoot       string
@@ -119,22 +121,22 @@ type commandRunner interface {
 }
 
 type Manager struct {
-	db         *sql.DB
-	stateRoot  string
-	backupRoot string
-	now        func() time.Time
-	secrets    credentialStore
-	runner     commandRunner
-	dumpTool   string
-	clientTool string
-	dumpFlavor string
-	flavorTool string
-	active     map[string]string
-	cancels    map[string]context.CancelFunc
-	server     databaseServer
-	backend    Backend
-	audit      func(AuditEvent)
-	mu         sync.Mutex
+	workspace   *remoteworkspace.Service
+	db          *sql.DB
+	stateRoot   string
+	backupRoot  string
+	now         func() time.Time
+	secrets     credentialStore
+	runner      commandRunner
+	dumpTool    string
+	clientTool  string
+	toolFlavors map[string]string
+	active      map[string]string
+	cancels     map[string]context.CancelFunc
+	server      databaseServer
+	backend     Backend
+	audit       func(AuditEvent)
+	mu          sync.Mutex
 }
 
 func New(options Options) (*Manager, error) {
@@ -161,7 +163,7 @@ func New(options Options) (*Manager, error) {
 		now = time.Now
 	}
 	manager := &Manager{
-		db: options.DB, stateRoot: stateRoot, backupRoot: backupRoot, now: now,
+		workspace: options.Workspace, db: options.DB, stateRoot: stateRoot, backupRoot: backupRoot, now: now,
 		dumpTool: dumpTool, clientTool: clientTool, active: make(map[string]string), cancels: make(map[string]context.CancelFunc), audit: options.Audit,
 	}
 	if options.Backend != nil {
@@ -186,7 +188,7 @@ func New(options Options) (*Manager, error) {
 		return nil, fmt.Errorf("bind MySQL credentials to instances: %w", err)
 	}
 	manager.runner = osCommandRunner{}
-	manager.server = &mysqlDatabaseServer{}
+	manager.server = &mysqlDatabaseServer{workspace: options.Workspace}
 	manager.backend = &localBackend{manager: manager}
 	if err := manager.backend.PrepareArtifactRoot(context.Background(), backupRoot); err != nil {
 		return nil, fmt.Errorf("prepare configured MySQL backup root: %w", err)

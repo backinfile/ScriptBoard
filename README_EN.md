@@ -15,6 +15,14 @@ ScriptBoard is built for personal servers, small-team utility hosts, and interna
 
 ![ScriptBoard machine status](./docs/images/readme/overview-en.png)
 
+## Remote workspace
+
+Open **Remote → Hosts**, add an SSH identity and a host, and use **Test** to confirm its fingerprint. Import OpenSSH configuration, save terminal splits, insert snippets, copy files between SFTP panes, or enable host monitoring and threshold alerts. Database connections support direct access or an SSH jump host for MySQL/MariaDB, Redis and PostgreSQL.
+
+**Remote → Port forwarding** shows the actual listener. To bind a port on your device, run `scriptboard forward --url <rule URL> --listen 127.0.0.1:3307` and enter the ticket when prompted. Use `--ca` to trust a private CA for WSS. Server-side local and SOCKS rules listen on ScriptBoard. Reverse rules listen on the SSH host. To open forwarded sites in a browser, set `SCRIPTBOARD_FORWARD_BASE_URL` (for example `https://sites.example.net`) and route its wildcard subdomains to ScriptBoard. Local development can use `*.localhost`.
+
+The Web interface and CLI accept HTTP/WS or HTTPS/WSS. Databases and forwarded sites support plaintext or TLS as configured. Skipping certificate verification exposes the connection to man-in-the-middle attacks. On a managed installation, download an update from **Settings → Updates** and confirm the restart when it is ready.
+
 ## What it does
 
 - **Manage files:** browse, search, preview, edit, batch-upload, and download host files; restore web-deleted files from Trash. Use **Go to** to enter a path or search the current directory, subdirectories, or all host locations and open the page containing the highlighted file.

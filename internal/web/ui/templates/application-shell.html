@@ -65,6 +65,7 @@
           <span data-lucide="languages" aria-hidden="true"></span><span>{{if .ChineseLocaleCurrent}}EN{{else}}中文{{end}}</span>
         </button>
       </form>
+      {{if .CanManageUpdates}}<a href="/settings/updates" data-remote-update-nav hidden><span data-lucide="download" aria-hidden="true"></span><span></span></a>{{end}}
       <a href="/settings/account" {{if .SettingsCurrent}}aria-current="page"{{end}}><span data-lucide="settings" aria-hidden="true"></span><span>{{t .Locale "shell.settings"}}</span></a>
       {{/* The logout route already uses full-page navigation with the shared form handler. */}}
       <form class="sidebar-sign-out" method="post" action="/logout">

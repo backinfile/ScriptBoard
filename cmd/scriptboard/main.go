@@ -50,6 +50,8 @@ func run(arguments []string) error {
 		return nil
 	}
 	switch arguments[0] {
+	case "forward":
+		return runForward(arguments[1:])
 	case "serve":
 		return serve(arguments[1:])
 	case "version":
@@ -113,6 +115,7 @@ func printUsage() {
 
 用法：
   scriptboard serve [配置选项]
+  scriptboard forward --url <ws/wss URL> --listen 127.0.0.1:3307
   scriptboard service install [--start] [配置选项]
   scriptboard service uninstall|start|stop|restart|status|verify
   scriptboard update status|check

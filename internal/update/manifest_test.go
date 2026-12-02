@@ -224,6 +224,7 @@ func TestManagerChecksAndPersistsSignedRelease(t *testing.T) {
 	if cache.SourceID != SourceGHProxy || snapshot.SourceID != SourceGHProxy {
 		t.Fatalf("selected source snapshot=%q cache=%q", snapshot.SourceID, cache.SourceID)
 	}
+	t.Run("shared background download", func(t *testing.T) { checkSharedPreparation(t, manager) })
 	cache.ReleaseURL = "javascript:alert(1)"
 	if err := saveCache(manager.stateRoot, cache); err == nil {
 		t.Fatal("cache with an untrusted release URL was accepted")

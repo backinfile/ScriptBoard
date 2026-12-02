@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"scriptboard/internal/remoteworkspace"
 	"strconv"
 	"strings"
 	"testing"
@@ -129,7 +130,15 @@ func TestRedisConnectsWithEachTransport(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				m, err := New(Options{DB: openTestDatabase(t), StateRoot: root})
+				db := openTestDatabase(t)
+				for _, statement := range remoteworkspace.SchemaStatements {
+					if _, err := db.Exec(statement); err != nil {
+						t.Fatal(err)
+					}
+				}
+				workspace := remoteworkspace.New(db, nil)
+				t.Cleanup(workspace.Close)
+				m, err := New(Options{DB: db, StateRoot: root, Workspace: workspace})
 				if err != nil {
 					t.Fatal(err)
 				}

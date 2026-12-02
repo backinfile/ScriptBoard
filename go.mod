@@ -87,3 +87,10 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )
+
+require (
+	github.com/lib/pq v1.12.3
+	github.com/pkg/sftp v1.13.13
+)
+
+require github.com/kr/fs v0.1.0 // indirect

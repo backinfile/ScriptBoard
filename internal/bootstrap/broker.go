@@ -34,6 +34,7 @@ import (
 	"scriptboard/internal/privilegebroker"
 	"scriptboard/internal/redismanager"
 	"scriptboard/internal/registryconnection"
+	"scriptboard/internal/remoteworkspace"
 	"scriptboard/internal/secretstore"
 	"scriptboard/internal/securityevents"
 	"scriptboard/internal/servicelogs"
@@ -147,7 +148,15 @@ func RunBroker(ctx context.Context, arguments []string, getenv func(string) stri
 	if err := registryConnections.MigrateLegacy(context.Background(), database, filepath.Join(absolute, "secrets")); err != nil {
 		return fmt.Errorf("migrate Registry connections in Broker: %w", err)
 	}
-	mysqlExecutionManager, err := mysqlmanager.New(mysqlmanager.Options{DB: database, StateRoot: absolute, SecretStore: vault, Audit: func(event mysqlmanager.AuditEvent) {
+	workspace := remoteworkspace.New(database, vault)
+	workspace.Notify = func(id, state string) {
+		_, err := audit.Append(ctx, auditlog.Event{OccurredAt: fmt.Sprint(time.Now().Unix()), Action: "remote_monitor_" + state, Target: id, Result: state, SourceAddress: "monitor", ActorRole: "system"})
+		if err == nil {
+			_ = checkpoint.Write(ctx, audit, time.Now().UTC())
+		}
+	}
+	defer workspace.Close()
+	mysqlExecutionManager, err := mysqlmanager.New(mysqlmanager.Options{Workspace: workspace, DB: database, StateRoot: absolute, SecretStore: vault, Audit: func(event mysqlmanager.AuditEvent) {
 		_, appendErr := audit.Append(context.Background(), auditlog.Event{OccurredAt: fmt.Sprintf("%d", time.Now().UTC().Unix()), Action: event.Action,
 			Target: event.Target, Result: event.Result, SourceAddress: "local-privileged-broker", ActorUserID: event.Actor.UserID,
 			ActorUsername: event.Actor.Username, ActorRole: "system"})
@@ -162,7 +171,7 @@ func RunBroker(ctx context.Context, arguments []string, getenv func(string) stri
 	if err != nil {
 		return err
 	}
-	redisExecutionManager, err := redismanager.New(redismanager.Options{DB: database, StateRoot: absolute, SecretStore: vault})
+	redisExecutionManager, err := redismanager.New(redismanager.Options{Workspace: workspace, DB: database, StateRoot: absolute, SecretStore: vault})
 	if err != nil {
 		return fmt.Errorf("initialize Broker-owned Redis execution backend: %w", err)
 	}
@@ -252,7 +261,7 @@ func RunBroker(ctx context.Context, arguments []string, getenv func(string) stri
 		Authorizer: databaseSecurity, Executor: &privilegebroker.MemorySettingsExecutor{StateRoot: absolute, Next: executor}, Auditor: databaseSecurity,
 		Checkpoint: brokerCheckpointService{store: checkpoint, audit: audit}, Now: time.Now,
 		MFA: mfaStore, Passkeys: passkeyStore,
-		MySQL: mysqlService, Redis: redisService, HostFiles: hostFilesService,
+		Workspace: workspace, MySQL: mysqlService, Redis: redisService, HostFiles: hostFilesService,
 		Registry:     registryConnections,
 		Applications: applications, Kubernetes: brokerKubernetesService{db: database, factory: clusterstatus.HTTPFactory{}},
 		Kubeconfigs:  newBrokerKubeconfigManager(database, absolute, *allowedIdentity),
@@ -274,6 +283,7 @@ func RunBroker(ctx context.Context, arguments []string, getenv func(string) stri
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+	workspace.Start()
 	if emailPoller != nil {
 		if err := emailPoller.Start(ctx); err != nil {
 			_ = server.Close()
