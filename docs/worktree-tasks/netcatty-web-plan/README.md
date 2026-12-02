@@ -242,3 +242,5 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 试用后的改动已实现。SFTP 保留冲突草稿和原传输目标，主机筛选稳定分组，监控回显静默、通知与全屏状态，更新页面按构建能力显示入口。浏览器验收和远端部署结果见[试用报告](chrome-trial.md)。
 
 botyun 的原受管实例已升级到 `60f08cb`。ScriptBoard 在 TCP 41888 直接提供 HTTPS，公网 Chrome 已打开登录页。原帐号和运行记录保留，现有 Nginx 路由继续使用原配置。
+
+后续[部署模式与空闲内存提案](optimization-plan.md#部署模式与空闲内存提案)区分了现有受管实例的 Runner 空闲退出和独立远程工作台的单进程模式，并列出验证任务唤起与衡量内存收益的方法。

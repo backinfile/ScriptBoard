@@ -77,3 +77,34 @@ flowchart LR
 **保持用户的连接方式选择。** WebSocket 随部署支持 HTTP/WS 或 HTTPS/WSS。SSH 校验目标主机指纹。数据库保留直连、TLS、明文和其协议支持的显式跳过验证。浏览器访问转发的站点使用与管理页面分开的服务入口，避免让目标站点运行在管理页面的 Origin。该入口在需要浏览器转发时配置，终端、SFTP 和数据库内部通道沿用原地址。 [监听设置](../../adr/0165-default-to-loopback-and-allow-configured-listen-addresses.md) · [传输兼容性](../../adr/0167-support-explicit-secure-and-plaintext-transports.md)
 
 Netcatty 和两个官方插件的代码、截图及资源用于行为对照。ScriptBoard 使用自己的 UI 和实现，按仓库依赖流程引入 xterm.js 和所需 Go 库。 [Netcatty 许可证](https://github.com/binaricat/Netcatty/blob/7e44b774f83095877247d8e4958ecb23a90c4229/LICENSE) · [Database 许可证](https://github.com/binaricat/netcatty-database-plugin/blob/dd2f7680d340365898aa2344bb226ffffd09891c/LICENSE) · [Monitor 许可证](https://github.com/binaricat/netcatty-monitor-plugin/blob/d2fa46fc8c50318e1898b60d85cb168e7276d01b/LICENSE)
+
+## 部署模式与空闲内存提案
+
+**受管安装建议保留 Web 和 Broker 常驻，让 Runner 在最后一个本机任务结束并空闲一段时间后退出。** SSH 终端、SFTP、端口转发和 SSH 监控由 Broker 连接目标主机，远程会话可以跨越本机 Runner 的退出与唤起。Broker 继续负责授权、审计签名、通知和备份。仅使用远程工作台的用户可在安装时另选普通服务账号运行的单进程模式。[Web 启动装配](../../../internal/bootstrap/web.go) · [Broker 工作台](../../../internal/privilegebroker/broker.go) · [执行身份](../../adr/0172-default-runner-to-privileged-host-control.md)
+
+### 同类项目如何分工
+
+| 项目 | 可借鉴的机制 |
+| --- | --- |
+| 1Panel v2 | 主节点运行 Core 和 Agent，从节点只运行 Agent。部署角色决定一台机器上需要哪些服务。[官方部署说明](https://1panel-dev.github.io/docs/v2/installation/v1_migrate_steps/) |
+| Cockpit | systemd 按访问激活 Web 服务，登录后在 Linux 用户会话中启动 bridge。无人登录或最后一名用户断开后，Web 服务可在空闲时退出。[Cockpit 手册](https://docs.cockpit-project.org/cockpit-guide/370/guide/cockpit-manual.html) |
+| Apache Guacamole | Web 处理认证和界面，guacd 代理远程协议，为新建的远程连接派生子进程。[官方架构](https://guacamole.apache.org/doc/gug/guacamole-architecture.html) · [guacd 进程实现](https://github.com/apache/guacamole-server/blob/main/src/guacd/proc.c) |
+| Termix | 插件可用主机 ID 复用核心 SSH 接口。API 2 的插件后端各有 Node 进程。没有后台声明、服务或监听器的插件在首次请求时启动，空闲 10 分钟后退出。[官方后端文档](https://docs.termix.site/develop/backend/#the-plugin-process) |
+
+### 受管安装的改动与验收
+
+1. **拆开启动依赖。** 分别对当前 Broker 和 Runner 执行 `go list -deps`，两者都包含 `scriptboard/internal/web`。将各自的启动装配移出共用包，共享必需的配置和状态目录逻辑。再用同一命令检查依赖，单独测量此次改动的内存收益。[启动装配](../../../internal/bootstrap/)
+2. **补上空闲退出。** Linux 已有 systemd socket，Windows 已有按需服务和命名管道。当前 Runner 启动后一直等待服务停止。建议从接收连接时开始记录占用，覆盖握手、执行、输出排空、退出状态回传和资源清理。最后一项完成后才开始计时。现有 `Server.Close` 会终止活动进程，空闲回收应在确认排空后正常退出。[Runner 启动](../../../internal/bootstrap/runner.go) · [任务连接与收尾](../../../internal/runnerhost/host.go)
+3. **验证退出临界点。** 在退出前后分别提交计划任务，按 Run ID 核对每项任务只执行一次、末行输出完整、退出码正确。Linux 验证 socket 在进程退出时仍接收请求；Windows 验证停止中的服务可完成退出并重新提供管道。仅在确认请求尚未提交时重试启动。同期保持一个 SSH 终端和一次 SFTP 传输，检查两者在 Runner 退出和唤起期间的连续性。[受管连接装配](../../../internal/bootstrap/web.go) · [Linux 服务](../../../internal/platformservice/service_unix.go) · [Windows 服务](../../../internal/platformservice/service_windows.go)
+
+### 纯远程工作台与备选模式
+
+**纯远程工作台**用普通账号运行一个 Go 服务，在进程内复用登录、会话、SQLite、凭据、审计和 SSH 连接管理。终端命令和 SFTP 文件操作在所选目标机执行。现有便携装配会默认创建本地脚本启动器，原型需要显式选择远程后端和后台任务，并在 HTTP、MCP 和计划任务的公共执行入口落实同一组能力。验收覆盖登录、一台目标机的终端和 SFTP、断开清理与审计。若迁移已有受管实例，还需验证凭据、审计签名与文件权限的迁移、备份恢复和回退。[Web 后端选择](../../../internal/web/app.go) · [远程连接服务](../../../internal/remoteworkspace/service.go)
+
+**任务执行期间也限定为两个服务进程**时，可为默认 `privileged` 模式单独评估合并 Broker 与 Runner。合并后任务监督和审计签名共享同一进程，流程脚本的内置节点也会在其中执行。Linux 的任务额度绑定 Runner 服务的 cgroup。`isolated` 模式继续保留独立身份和执行进程。[本机执行器](../../../internal/runmanager/launcher_local.go) · [任务内存额度](../../adr/0183-configure-runner-and-task-memory-budgets.md)
+
+### 如何衡量收益
+
+受管现场样本报告整体占用约 123 MiB，其中 Runner 约 18 MiB。另有约 18.8 MiB 的模板启动累计分配数据，它统计启动期间的分配总量，不能用于推算进程退出后释放的物理内存。
+
+同机、同配置、同监控频率比较当前受管版、仅拆启动依赖的受管版和增加 Runner 空闲退出的版本。分别记录长时间空闲、首次本机任务启动、高频任务和最后一个任务收尾后的服务进程数、私有驻留内存及提交到开始执行的延迟。纯远程原型与启用相同远程功能的受管版对照，另测并发 SSH、SFTP 传输峰值、连接关闭后的内存和首次 SSH 连接耗时。根据任务频率和冷启动代价选择空闲时限，报告实际节省量。
