@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.16.3 降低镜像仓库、Kubernetes、Docker 和网站列表的监控开销。详见[发布说明](./docs/RELEASE_NOTES.md)。
+v2.16.4 修复镜像仓库全仓扫描反复超时的问题，支持断点续扫和逐轮全量核对。详见[发布说明](./docs/RELEASE_NOTES.md)。
 
 简体中文 | [English](./README_EN.md)
 
