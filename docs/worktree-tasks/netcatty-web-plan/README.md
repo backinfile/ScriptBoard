@@ -244,6 +244,8 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 应该允许数据库配置等利用ssh跳转
 
+> 你来以用户角度全部走一遍所有操作，review下，看看有啥问题
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -257,6 +259,8 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 移除工作流、面板流程卡片和远程 ScriptBoard 节点注册及轮询；远程工作台的表单复用项目抽屉样式，验证保留的本机与 SSH 入口。
 
 在数据库新增与编辑抽屉选择 SSH 跳板，复用主机管理中的连接链及现有数据库拨号。验证直连、跳板和修改后的连接路径。
+
+以外部 Chrome 走查全站入口，在本机受管部署和独立测试数据上执行跨页任务，记录可复现的问题与实际验证范围。
 
 ## 结果
 
@@ -358,3 +362,7 @@ Web 直接响应嵌入的资源字符串，各页在首次打开时装配引用�
 - 本机受管部署 `127.0.0.1:8561` 保留测试连接。使用外部 Chrome 新建 MariaDB 11.8 和 Redis 8.0 连接，经本地 SSH 测试主机验证 CA 后，分别执行 SELECT 和读取 Redis 键。两处数据库测试端口均无法从 Web 所在的 WSL 直接连接。
 - 编辑 Redis 实例切回直连明文，再切回 SSH 并显式跳过证书验证，两次连接测试通过。通过 PostgreSQL 抽屉保存 SSH 配置后，在 PostgreSQL 协议测试服务执行 `SELECT 1` 得到 `1`。
 - 定向回归测试覆盖同时保存实例与路由、省略字段保留既有跳板、无效跳板整笔回滚及显式恢复直连。
+
+### 用户操作复核
+
+[全站用户操作复核](user-journey-review.md)记录页面、真实操作、问题复现和验收条件。
