@@ -45,6 +45,7 @@ type Instance struct {
 }
 
 type InstanceInput struct {
+	SSHHostID                                        *string
 	ID, Name, Note, Host, Username, Password, CAPath string
 	Port                                             int
 	TLSMode                                          TLSMode
@@ -262,25 +263,24 @@ func (m *Manager) SaveInstance(ctx context.Context, input InstanceInput) (Instan
 			return Instance{}, err
 		}
 	}
-	transaction, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Instance{}, err
-	}
-	defer transaction.Rollback()
-	if creating {
-		_, err = transaction.ExecContext(ctx, `INSERT INTO mysql_instances
+	priorRoute, err := remoteworkspace.SaveDatabaseConfig(ctx, m.db, "mysql", id, input.SSHHostID, func(transaction *sql.Tx, routeChanged bool) error {
+		if routeChanged {
+			connectionState = ConnectionUntried
+		}
+		var err error
+		if creating {
+			_, err = transaction.ExecContext(ctx, `INSERT INTO mysql_instances
 			(id, name, note, host, port, username, tls_mode, ca_path, credential_configured, connection_state, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, input.Name, input.Note, input.Host, input.Port, input.Username,
-			input.TLSMode, input.CAPath, credentialConfigured, ConnectionUntried, now.UnixNano(), now.UnixNano())
-	} else {
-		_, err = transaction.ExecContext(ctx, `UPDATE mysql_instances SET name=?, note=?, host=?, port=?, username=?, tls_mode=?, ca_path=?,
-			credential_configured=?, connection_state=?, updated_at=? WHERE id=?`, input.Name, input.Note, input.Host, input.Port, input.Username,
-			input.TLSMode, input.CAPath, credentialConfigured, connectionState, now.UnixNano(), id)
-	}
+				input.TLSMode, input.CAPath, credentialConfigured, ConnectionUntried, now.UnixNano(), now.UnixNano())
+		} else {
+			err = transaction.QueryRowContext(ctx, `UPDATE mysql_instances SET name=?, note=?, host=?, port=?, username=?, tls_mode=?, ca_path=?,
+			credential_configured=?, connection_state=?, updated_at=? WHERE id=? RETURNING id`, input.Name, input.Note, input.Host, input.Port, input.Username,
+				input.TLSMode, input.CAPath, credentialConfigured, connectionState, now.UnixNano(), id).Scan(&id)
+		}
+		return err
+	})
 	if err != nil {
-		return Instance{}, err
-	}
-	if err := transaction.Commit(); err != nil {
 		return Instance{}, err
 	}
 	if input.Password != "" {
@@ -290,8 +290,15 @@ func (m *Manager) SaveInstance(ctx context.Context, input InstanceInput) (Instan
 				_ = m.backend.DeleteCredential(ctx, id)
 				_, _ = m.db.ExecContext(context.Background(), "DELETE FROM mysql_instances WHERE id=?", id)
 			} else {
-				_, _ = m.db.ExecContext(context.Background(), `UPDATE mysql_instances SET name=?,note=?,host=?,port=?,username=?,tls_mode=?,ca_path=?,credential_configured=?,connection_state=?,updated_at=? WHERE id=?`,
-					previous.Name, previous.Note, previous.Host, previous.Port, previous.Username, previous.TLSMode, previous.CAPath, previous.CredentialConfigured, previous.ConnectionState, previous.UpdatedAt.UnixNano(), previous.ID)
+				restoreCtx := context.Background()
+				_, restoreErr := remoteworkspace.SaveDatabaseConfig(restoreCtx, m.db, "mysql", id, priorRoute, func(tx *sql.Tx, _ bool) error {
+					var restoredID string
+					return tx.QueryRowContext(restoreCtx, `UPDATE mysql_instances SET name=?,note=?,host=?,port=?,username=?,tls_mode=?,ca_path=?,credential_configured=?,connection_state=?,updated_at=? WHERE id=? AND updated_at=? RETURNING id`,
+						previous.Name, previous.Note, previous.Host, previous.Port, previous.Username, previous.TLSMode, previous.CAPath, previous.CredentialConfigured, previous.ConnectionState, previous.UpdatedAt.UnixNano(), previous.ID, now.UnixNano()).Scan(&restoredID)
+				})
+				if restoreErr != nil {
+					return Instance{}, errors.Join(err, restoreErr)
+				}
 			}
 			return Instance{}, err
 		}

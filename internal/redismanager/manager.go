@@ -42,6 +42,7 @@ type Instance struct {
 }
 
 type InstanceInput struct {
+	SSHHostID                                        *string
 	ClearPassword                                    bool
 	ID, Name, Note, Host, Username, Password, CAPath string
 	Environment                                      Environment
@@ -187,11 +188,15 @@ func (m *Manager) SaveInstance(ctx context.Context, input InstanceInput) (Instan
 		}
 	}
 	now := m.now().UTC()
-	if creating {
-		_, err = m.db.ExecContext(ctx, `INSERT INTO redis_instances(id,name,note,environment,host,port,username,tls_mode,ca_path,credential_configured,connection_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.Note, input.Environment, input.Host, input.Port, input.Username, input.TLSMode, input.CAPath, configured, state, now.UnixNano(), now.UnixNano())
-	} else {
-		_, err = m.db.ExecContext(ctx, `UPDATE redis_instances SET name=?,note=?,environment=?,host=?,port=?,username=?,tls_mode=?,ca_path=?,credential_configured=?,connection_state=?,updated_at=? WHERE id=?`, input.Name, input.Note, input.Environment, input.Host, input.Port, input.Username, input.TLSMode, input.CAPath, configured, state, now.UnixNano(), id)
-	}
+	priorRoute, err := remoteworkspace.SaveDatabaseConfig(ctx, m.db, "redis", id, input.SSHHostID, func(transaction *sql.Tx, _ bool) error {
+		var err error
+		if creating {
+			_, err = transaction.ExecContext(ctx, `INSERT INTO redis_instances(id,name,note,environment,host,port,username,tls_mode,ca_path,credential_configured,connection_state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, input.Name, input.Note, input.Environment, input.Host, input.Port, input.Username, input.TLSMode, input.CAPath, configured, state, now.UnixNano(), now.UnixNano())
+		} else {
+			err = transaction.QueryRowContext(ctx, `UPDATE redis_instances SET name=?,note=?,environment=?,host=?,port=?,username=?,tls_mode=?,ca_path=?,credential_configured=?,connection_state=?,updated_at=? WHERE id=? RETURNING id`, input.Name, input.Note, input.Environment, input.Host, input.Port, input.Username, input.TLSMode, input.CAPath, configured, state, now.UnixNano(), id).Scan(&id)
+		}
+		return err
+	})
 	if err != nil {
 		return Instance{}, err
 	}
@@ -201,7 +206,14 @@ func (m *Manager) SaveInstance(ctx context.Context, input InstanceInput) (Instan
 			if creating {
 				_, _ = m.db.ExecContext(context.Background(), "DELETE FROM redis_instances WHERE id=?", id)
 			} else {
-				_, _ = m.db.ExecContext(context.Background(), `UPDATE redis_instances SET name=?,note=?,environment=?,host=?,port=?,username=?,tls_mode=?,ca_path=?,credential_configured=?,connection_state=?,updated_at=? WHERE id=?`, previous.Name, previous.Note, previous.Environment, previous.Host, previous.Port, previous.Username, previous.TLSMode, previous.CAPath, previous.CredentialConfigured, previous.ConnectionState, previous.UpdatedAt.UnixNano(), previous.ID)
+				restoreCtx := context.Background()
+				_, restoreErr := remoteworkspace.SaveDatabaseConfig(restoreCtx, m.db, "redis", id, priorRoute, func(tx *sql.Tx, _ bool) error {
+					var restoredID string
+					return tx.QueryRowContext(restoreCtx, `UPDATE redis_instances SET name=?,note=?,environment=?,host=?,port=?,username=?,tls_mode=?,ca_path=?,credential_configured=?,connection_state=?,updated_at=? WHERE id=? AND updated_at=? RETURNING id`, previous.Name, previous.Note, previous.Environment, previous.Host, previous.Port, previous.Username, previous.TLSMode, previous.CAPath, previous.CredentialConfigured, previous.ConnectionState, previous.UpdatedAt.UnixNano(), previous.ID, now.UnixNano()).Scan(&restoredID)
+				})
+				if restoreErr != nil {
+					return Instance{}, errors.Join(err, restoreErr)
+				}
 			}
 			return Instance{}, err
 		}

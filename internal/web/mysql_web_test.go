@@ -132,6 +132,66 @@ func TestDatabasesPageCombinesMySQLAndRedisConnectionsAndOffersOneAddFlow(t *tes
 	}
 }
 
+func TestDatabaseFormPreservesOrReplacesSSHRoute(t *testing.T) {
+	stateRoot := t.TempDir()
+	client, serverURL := authenticatedClientWithConfig(t, app.Config{StateRoot: stateRoot})
+	token := formToken(t, getBody(t, client, serverURL+"/resources/databases", http.StatusOK))
+	db, err := sql.Open("sqlite", filepath.Join(stateRoot, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`INSERT INTO remote_hosts(id,name,address,port,login,fingerprint,folder,tags,favorite,disabled,platform)
+		VALUES ('jump','Lab','localhost',22,'qa','','','',0,0,'linux')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, engine := range []string{"mysql", "redis"} {
+		t.Run(engine, func(t *testing.T) {
+			path := "/resources/databases/instances"
+			if engine == "redis" {
+				path = "/resources/databases/redis/instances"
+			}
+			form := url.Values{"csrf_token": {token}, "name": {"Lab DB"}, "host": {"localhost"}, "port": {"1234"}, "username": {"qa"}, "password": {"test-password"}, "tls_mode": {"disabled"}, "ssh_host_id": {"jump"}}
+			post := func(status int) {
+				t.Helper()
+				resp, err := client.PostForm(serverURL+path, form)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != status {
+					t.Fatalf("save returned %d, want %d", resp.StatusCode, status)
+				}
+			}
+			post(http.StatusSeeOther)
+			check := func(name, host string) string {
+				t.Helper()
+				var id, gotName, gotHost string
+				err := db.QueryRow("SELECT i.id,i.name,coalesce(l.host_id,'') FROM "+engine+"_instances i LEFT JOIN remote_database_links l ON l.instance_id=i.id AND l.engine=?", engine).Scan(&id, &gotName, &gotHost)
+				if err != nil || gotName != name || gotHost != host {
+					t.Fatalf("stored instance %q via %q, want %q via %q: %v", gotName, gotHost, name, host, err)
+				}
+				return id
+			}
+			form.Set("id", check("Lab DB", "jump"))
+			form.Del("password")
+			form.Del("ssh_host_id")
+			form.Set("name", "Renamed")
+			post(http.StatusSeeOther)
+			check("Renamed", "jump")
+			form.Set("name", "Invalid route")
+			form.Set("ssh_host_id", "missing")
+			post(http.StatusBadRequest)
+			check("Renamed", "jump")
+			form.Set("name", "Direct DB")
+			form.Set("ssh_host_id", "")
+			post(http.StatusSeeOther)
+			check("Direct DB", "")
+		})
+	}
+}
+
 func TestAdministratorCanRegisterMySQLInstanceFromDatabaseWorkspace(t *testing.T) {
 	stateRoot := filepath.Join(t.TempDir(), "state")
 	client, serverURL := authenticatedClientWithConfig(t, app.Config{StateRoot: stateRoot})

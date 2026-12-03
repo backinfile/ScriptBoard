@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -82,17 +83,62 @@ func groupRedisKeys(keys []redismanager.KeySummary, separator string) []redisKey
 // databaseWorkspaceData keeps the shared connection inventory and add flow
 // identical while each engine retains its own detail operations.
 type databaseWorkspaceData struct {
-	Locale               webLocale
-	CSRFToken            string
-	BackupRoot           string
-	Tools                mysqlmanager.ToolSettings
-	ConnectionRows       []databaseConnectionRow
-	ConnectionPagination mysqlPagination
-	SelectedMySQL        *mysqlmanager.Instance
-	SelectedRedis        *redismanager.Instance
-	ActiveEngine         string
-	AddEngine            string
-	AddDrawerOpen        bool
+	Locale                    webLocale
+	CSRFToken                 string
+	BackupRoot                string
+	Tools                     mysqlmanager.ToolSettings
+	ConnectionRows            []databaseConnectionRow
+	ConnectionPagination      mysqlPagination
+	SelectedMySQL             *mysqlmanager.Instance
+	SelectedRedis             *redismanager.Instance
+	ActiveEngine              string
+	AddEngine                 string
+	AddSSHRoute, EditSSHRoute databaseRouteField
+	AddDrawerOpen             bool
+}
+
+type databaseSSHHost struct {
+	ID, Name string
+	Disabled bool
+}
+
+type databaseRouteField struct {
+	Locale                 webLocale
+	Hosts                  []databaseSSHHost
+	Selected, SelectedName string
+}
+
+func (data *databaseWorkspaceData) loadSSHRoutes(ctx context.Context, db *sql.DB, engine, instance string) error {
+	rows, err := db.QueryContext(ctx, `SELECT h.id,h.name,h.disabled,l.instance_id IS NOT NULL
+		FROM remote_hosts h LEFT JOIN remote_database_links l ON l.host_id=h.id AND l.engine=? AND l.instance_id=?
+		WHERE h.disabled=0 OR l.instance_id IS NOT NULL ORDER BY h.name COLLATE NOCASE,h.id`, engine, instance)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	field := databaseRouteField{Locale: data.Locale}
+	for rows.Next() {
+		var h databaseSSHHost
+		var selected bool
+		if err := rows.Scan(&h.ID, &h.Name, &h.Disabled, &selected); err != nil {
+			return err
+		}
+		field.Hosts = append(field.Hosts, h)
+		if selected {
+			field.Selected, field.SelectedName = h.ID, h.Name
+		}
+	}
+	data.EditSSHRoute = field
+	data.AddSSHRoute = databaseRouteField{Locale: data.Locale, Hosts: field.Hosts}
+	return rows.Err()
+}
+
+func submittedDatabaseSSHHost(request *http.Request) *string {
+	if !request.PostForm.Has("ssh_host_id") {
+		return nil
+	}
+	host := request.PostForm.Get("ssh_host_id")
+	return &host
 }
 
 type databaseConnectionRow struct {
@@ -174,6 +220,10 @@ func (a *App) redisDatabasesPage(response http.ResponseWriter, request *http.Req
 	if id == "" && len(instances) > 0 {
 		id = instances[0].ID
 	}
+	if err := data.loadSSHRoutes(request.Context(), a.db, "redis", id); err != nil {
+		http.Error(response, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	for index := range instances {
 		if instances[index].ID == id {
 			selected := instances[index]
@@ -242,7 +292,7 @@ func (a *App) saveRedisInstance(response http.ResponseWriter, request *http.Requ
 		http.Error(response, "invalid Redis port", http.StatusBadRequest)
 		return
 	}
-	instance, err := a.redis.SaveInstance(request.Context(), redismanager.InstanceInput{ID: request.FormValue("id"), Name: request.FormValue("name"), Note: request.FormValue("note"), Environment: redismanager.Environment(request.FormValue("environment")), Host: request.FormValue("host"), Port: port, Username: request.FormValue("username"), Password: request.FormValue("password"), ClearPassword: request.FormValue("clear_password") == "1", TLSMode: redismanager.TLSMode(request.FormValue("tls_mode")), CAPath: request.FormValue("ca_path")})
+	instance, err := a.redis.SaveInstance(request.Context(), redismanager.InstanceInput{SSHHostID: submittedDatabaseSSHHost(request), ID: request.FormValue("id"), Name: request.FormValue("name"), Note: request.FormValue("note"), Environment: redismanager.Environment(request.FormValue("environment")), Host: request.FormValue("host"), Port: port, Username: request.FormValue("username"), Password: request.FormValue("password"), ClearPassword: request.FormValue("clear_password") == "1", TLSMode: redismanager.TLSMode(request.FormValue("tls_mode")), CAPath: request.FormValue("ca_path")})
 	if err != nil {
 		http.Error(response, secretredaction.String(err.Error()), http.StatusBadRequest)
 		return

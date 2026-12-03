@@ -138,6 +138,10 @@ func (a *App) mysqlDatabasesPage(response http.ResponseWriter, request *http.Req
 	}
 	data.InstanceRows, data.InstancePagination = mysqlSlicePageWithSize(instances, mysqlRequestedNamedPage(request, "instance_page"), mysqlInstancePageSize)
 	selectedID := strings.TrimSpace(request.URL.Query().Get("instance"))
+	if err := data.loadSSHRoutes(request.Context(), a.db, "mysql", selectedID); err != nil {
+		http.Error(response, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if selectedID != "" {
 		for index := range instances {
 			if instances[index].ID == selectedID {
@@ -864,7 +868,8 @@ func (a *App) saveMySQLInstance(response http.ResponseWriter, request *http.Requ
 		return
 	}
 	instance, err := a.mysql.SaveInstance(request.Context(), mysqlmanager.InstanceInput{
-		ID: request.FormValue("id"), Name: request.FormValue("name"), Note: request.FormValue("note"), Host: request.FormValue("host"), Port: port,
+		SSHHostID: submittedDatabaseSSHHost(request),
+		ID:        request.FormValue("id"), Name: request.FormValue("name"), Note: request.FormValue("note"), Host: request.FormValue("host"), Port: port,
 		Username: request.FormValue("username"), Password: request.FormValue("password"),
 		TLSMode: mysqlmanager.TLSMode(request.FormValue("tls_mode")), CAPath: request.FormValue("ca_path"),
 	})

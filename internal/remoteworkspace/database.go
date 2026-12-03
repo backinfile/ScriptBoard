@@ -56,6 +56,41 @@ func (s *Service) DatabaseHost(ctx context.Context, engine, key string) (string,
 	}
 	return host, err
 }
+
+// SaveDatabaseConfig commits the instance metadata and its SSH route together.
+// A nil host preserves the route for callers that only update instance settings.
+// The previous route is returned when changed so credential failures can undo both.
+func SaveDatabaseConfig(ctx context.Context, db *sql.DB, engine, id string, host *string, save func(*sql.Tx, bool) error) (*string, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var prior *string
+	if host != nil {
+		var current string
+		err := tx.QueryRowContext(ctx, "SELECT host_id FROM remote_database_links WHERE engine=? AND instance_id=?", engine, id).Scan(&current)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if current != *host {
+			prior = &current
+			if *host == "" {
+				_, err = tx.ExecContext(ctx, "DELETE FROM remote_database_links WHERE engine=? AND instance_id=?", engine, id)
+			} else {
+				_, err = tx.ExecContext(ctx, "INSERT INTO remote_database_links(engine,instance_id,host_id) VALUES(?,?,?) ON CONFLICT(engine,instance_id) DO UPDATE SET host_id=excluded.host_id", engine, id, *host)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := save(tx, prior != nil); err != nil {
+		return nil, err
+	}
+	return prior, tx.Commit()
+}
+
 func (s *Service) DialDatabase(ctx context.Context, engine, key, target string) (net.Conn, error) {
 	host, e := s.DatabaseHost(ctx, engine, key)
 	if e != nil {
@@ -128,16 +163,15 @@ func (s *Service) database(ctx context.Context, r Request) (any, error) {
 		if table == "" {
 			return nil, errors.New("unknown database engine")
 		}
-		var exists int
-		if e := s.db.QueryRowContext(ctx, "SELECT 1 FROM "+table+" WHERE id=?", d.ID).Scan(&exists); e != nil {
-			return nil, e
-		}
-		if d.HostID == "" {
-			_, e := s.db.ExecContext(ctx, "DELETE FROM remote_database_links WHERE engine=? AND instance_id=?", d.Engine, d.ID)
-			return nil, e
-		}
-		_, e := s.db.ExecContext(ctx, "INSERT INTO remote_database_links(engine,instance_id,host_id) VALUES(?,?,?) ON CONFLICT(engine,instance_id) DO UPDATE SET host_id=excluded.host_id", d.Engine, d.ID, d.HostID)
-		return nil, e
+		_, err := SaveDatabaseConfig(ctx, s.db, d.Engine, d.ID, &d.HostID, func(tx *sql.Tx, changed bool) error {
+			var exists int
+			if err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+table+" WHERE id=?", d.ID).Scan(&exists); err != nil || !changed {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE "+table+" SET connection_state='untried',updated_at=? WHERE id=?", time.Now().UnixNano(), d.ID)
+			return err
+		})
+		return nil, err
 	case "db.save":
 		if d.Engine != "postgres" || strings.TrimSpace(d.Name) == "" || !validEndpoint(net.JoinHostPort(d.Address, strconv.Itoa(d.Port)), false) {
 			return nil, errors.New("invalid PostgreSQL connection")

@@ -980,6 +980,12 @@ export async function databases(ui, generation) {
   );
   open.href = "/resources/databases";
   content.append(open);
+  const databaseHosts = (selected) => [
+    ["", t("直连", "Direct")],
+    ...state.catalog.Hosts.filter((h) => !h.Disabled || h.ID === selected).map(
+      (h) => [h.ID, h.Disabled ? h.Name + " · " + t("已停用", "Disabled") : h.Name],
+    ),
+  ];
   async function pg(d = {}) {
     const v = await dialog(
       "PostgreSQL",
@@ -987,10 +993,10 @@ export async function databases(ui, generation) {
         ["Name", t("名称", "Name")],
         ["Address", t("地址", "Address")],
         ["Port", t("端口", "Port"), "number"],
+        ["HostID", t("SSH 跳板", "SSH jump host"), databaseHosts(d.HostID)],
         ["Database", t("数据库", "Database")],
         ["Login", t("用户名", "Username")],
         ["Password", t("密码", "Password"), "password"],
-        ["HostID", t("SSH 主机", "SSH host"), ui.hostOptions()],
         ["CAPath", t("CA 证书路径", "CA certificate path")],
         [
           "TLS",
@@ -1009,7 +1015,7 @@ export async function databases(ui, generation) {
         ],
       ],
       {
-        HostID: state.host,
+        HostID: "",
         Port: 5432,
         TLS: "verify-full",
         Database: "postgres",
@@ -1234,7 +1240,7 @@ export async function databases(ui, generation) {
         button(t("连接方式", "Connection"), async () => {
           const v = await dialog(
             d.Name,
-            [["HostID", t("SSH 主机", "SSH host"), ui.hostOptions()]],
+            [["HostID", t("SSH 跳板", "SSH jump host"), databaseHosts(d.HostID)]],
             d,
           );
           if (v) {

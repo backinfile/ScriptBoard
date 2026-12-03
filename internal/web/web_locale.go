@@ -580,6 +580,8 @@ var webMessages = map[string]localizedMessage{
 	"database.connections":                          {"数据库连接", "Database connections"},
 	"database.add_connection":                       {"添加数据库连接", "Add database connection"},
 	"database.add_connection_description":           {"先选择数据库类型，再填写对应的连接信息。", "Choose a database type, then enter its connection details."},
+	"database.ssh_jump":                             {"SSH 跳板", "SSH jump host"},
+	"database.direct":                               {"直连", "Direct"},
 	"database.connection_type":                      {"连接类型", "Connection type"},
 	"database.mysql_connections":                    {"MySQL / MariaDB", "MySQL / MariaDB"},
 	"database.redis_connections":                    {"Redis", "Redis"},
