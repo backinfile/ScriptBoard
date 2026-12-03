@@ -25,8 +25,8 @@ var gitProjectsTemplate = mustWebTemplate("git-projects")
 
 type gitProjectRow struct {
 	gitproject.Project
-	Status                             gitproject.Status
-	State, Message, Last, DirectoryURL string
+	Status                                         gitproject.Status
+	State, Message, SetupIssue, Last, DirectoryURL string
 }
 
 type gitTaskData struct {
@@ -49,7 +49,7 @@ func (data gitTaskData) Task(task, id string) string {
 }
 
 func (data gitTaskData) FilterStates() []string {
-	return []string{"current", "ready", "attention", "idle", "untracked_branch", "failed"}
+	return []string{"current", "ready", "attention", "idle", "untracked_branch", "needs_setup", "failed"}
 }
 
 func (data gitTaskData) ActionLabel(action gitproject.Action) string {
@@ -58,6 +58,13 @@ func (data gitTaskData) ActionLabel(action gitproject.Action) string {
 
 func (data gitTaskData) StatusLabel(status string) string {
 	return webText(data.Locale, "git.status."+status)
+}
+
+func (data gitTaskData) ProjectMessage(row gitProjectRow) string {
+	if row.SetupIssue != "" {
+		return webText(data.Locale, "git.setup."+row.SetupIssue)
+	}
+	return row.Message
 }
 
 func (data gitTaskData) ProjectCount(count int) string {
@@ -185,6 +192,9 @@ func (a *App) gitOverview(ctx context.Context, project gitproject.Project, actio
 	}
 	if err != nil {
 		row.State, row.Message = "failed", err.Error()
+		if result.SetupIssue != "" {
+			row.State, row.SetupIssue = "needs_setup", result.SetupIssue
+		}
 	} else if row.Status.Cloned {
 		row.DirectoryURL = routeFileURL("/resources/files", project.Directory)
 		row.State = "current"

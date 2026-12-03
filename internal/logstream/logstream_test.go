@@ -23,6 +23,9 @@ func TestClassifySeverityUsesCaseInsensitiveSubstringMatchingWithErrorPriority(t
 		{name: "panic", line: "runtime: panic in worker", want: logstream.SeverityError},
 		{name: "warn abbreviation", line: "cache WARN threshold", want: logstream.SeverityWarning},
 		{name: "warning", line: "A Warning was emitted", want: logstream.SeverityWarning},
+		{name: "Chinese PowerShell warning", line: "警告: cache nearing capacity", want: logstream.SeverityWarning},
+		{name: "full-width warning prefix", line: "  警告：空间不足", want: logstream.SeverityWarning},
+		{name: "Chinese warning in ordinary text", line: "已配置警告: 3", want: logstream.SeverityNormal},
 		{name: "error wins", line: "warning escalated to error", want: logstream.SeverityError},
 	}
 	for _, test := range tests {

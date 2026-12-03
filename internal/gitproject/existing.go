@@ -8,6 +8,11 @@ import (
 	"strings"
 )
 
+var (
+	errExistingOrigin = errors.New("configure a supported origin URL for this Git repository")
+	errExistingAccess = errors.New("Git cannot open this checkout with the service identity")
+)
+
 func (repository repo) existingRemote(ctx context.Context, checkout *Checkout) (string, error) {
 	metadata, err := checkout.files.CanonicalDirectory(repository.dir)
 	if err != nil {
@@ -45,13 +50,13 @@ func (repository repo) existingRemote(ctx context.Context, checkout *Checkout) (
 		remote = origin
 	}
 	if err := ValidateRemote(remote, repository.project.SkipTLS); err != nil {
-		return "", errors.New("configure a supported origin URL for this Git repository")
+		return "", errExistingOrigin
 	}
 	// Let Git validate ownership and repository discovery for an in-place
 	// checkout. In particular, do not add safe.directory exceptions here.
 	top, err := repository.command(ctx, true, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", errors.New("Git cannot open this checkout with the service identity")
+		return "", errExistingAccess
 	}
 	canonical, err := checkout.files.CanonicalDirectory(strings.TrimSpace(top))
 	if err != nil || !sameCheckoutLocation(canonical, repository.path) {

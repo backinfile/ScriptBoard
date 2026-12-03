@@ -970,7 +970,7 @@ export function monitor(ui, generation) {
   };
 }
 export async function databases(ui, generation) {
-  const { t, el, button, dialog, api, state, content, download } = ui;
+  const { t, el, button, dialog, api, state, content } = ui;
   const list = await api("db.list");
   if (state.generation !== generation) return;
   const open = el(
@@ -990,9 +990,9 @@ export async function databases(ui, generation) {
     const v = await dialog(
       "PostgreSQL",
       [
-        ["Name", t("名称", "Name")],
-        ["Address", t("地址", "Address")],
-        ["Port", t("端口", "Port"), "number"],
+        ["Name", t("名称", "Name"), "text", { required: true }],
+        ["Address", t("地址", "Address"), "text", { required: true }],
+        ["Port", t("端口", "Port"), "number", { required: true }],
         ["HostID", t("SSH 跳板", "SSH jump host"), databaseHosts(d.HostID)],
         ["Database", t("数据库", "Database")],
         ["Login", t("用户名", "Username")],
@@ -1015,30 +1015,103 @@ export async function databases(ui, generation) {
         ],
       ],
       {
-        HostID: "",
+        HostID: state.host,
         Port: 5432,
         TLS: "verify-full",
         Database: "postgres",
         ...d,
       },
+      t("保存", "Save"),
+      {
+        configure(form) {
+          form.elements.Port.min = "1";
+          form.elements.Port.max = "65535";
+        },
+        submit: (values) => api("db.save", {
+          Database: { ...values, Engine: "postgres", ID: d.ID || "" },
+        }),
+      },
     );
-    if (v) {
-      await api("db.save", {
-        Database: { ...v, Engine: "postgres", ID: d.ID || "" },
-      });
-      ui.render();
-    }
+    if (v) ui.render();
   }
   content.append(button(t("新增 PostgreSQL", "New PostgreSQL"), () => pg()));
+  const queries = state.queries ??= databaseQueries(ui);
+  queries.update(list, state.host);
+  const visible = state.host ? list.filter((d) => d.HostID === state.host) : list;
+  if (!visible.length)
+    content.append(ui.empty(t("暂无数据库连接", "No database connections"), "database"));
+  for (const d of visible) {
+    const row = el("div", undefined, "rw-panel"),
+      bar = el("div", undefined, "rw-tools");
+    row.append(
+      el("strong", d.Name + " · " + d.Engine),
+      el(
+        "small",
+        d.Address +
+          ":" +
+          d.Port +
+          " · " +
+          (state.catalog.Hosts.find((h) => h.ID === d.HostID)?.Name ||
+            t("直连", "Direct")),
+      ),
+      bar,
+    );
+    content.append(row);
+    if (d.Engine === "postgres") {
+      bar.append(
+        button(t("对象", "Objects"), () => queries.addQuery(d, true)),
+        button(t("编辑", "Edit"), () => pg(d)),
+        button(t("删除", "Delete"), async () => {
+          if (await dialog(t("删除", "Delete") + " · " + d.Name, [])) {
+            await api("db.delete", { ID: d.ID });
+            ui.render();
+          }
+        }),
+      );
+    } else {
+      const a = el("a", t("打开数据库", "Open database"), "rw-btn");
+      a.href =
+        "/resources/databases?engine=" +
+        d.Engine +
+        "&instance=" +
+        encodeURIComponent(d.ID);
+      bar.append(
+        a,
+        button(t("连接方式", "Connection"), async () => {
+          const v = await dialog(
+            d.Name,
+            [["HostID", t("SSH 跳板", "SSH jump host"), databaseHosts(d.HostID)]],
+            d,
+            t("保存", "Save"),
+            { submit: (values) => api("db.link", { Database: { ...d, ...values } }) },
+          );
+          if (v) ui.render();
+        }),
+      );
+    }
+    if (d.Engine !== "redis")
+      bar.append(button(t("查询标签", "Query tab"), () => queries.addQuery(d)));
+  }
+  content.append(queries.element);
+}
+
+// The open editors belong to the desk; refreshing its connection list must preserve their drafts.
+function databaseQueries(ui) {
+  const { t, el, button, download, api } = ui;
   const queryArea = el("section", undefined, "rw-panel"),
     tabbar = el("div", undefined, "rw-tools"),
     editor = el("div"),
     tabs = [];
-  let current;
+  const selected = new Map();
+  let scope = "";
+  queryArea.append(tabbar, editor);
+  function visible(tab) {
+    return !scope || tab.d.HostID === scope;
+  }
   function activate(tab) {
-    current = tab;
+    selected.set(scope, tab);
     tabbar.replaceChildren();
-    for (const item of tabs) {
+    for (const item of tabs.filter(visible)) {
       const b = button(
         item.d.Name + " · " + (tabs.indexOf(item) + 1),
         () => activate(item),
@@ -1047,7 +1120,8 @@ export async function databases(ui, generation) {
       b.setAttribute("aria-current", String(item === tab));
       tabbar.append(b);
     }
-    editor.replaceChildren(tab.body);
+    editor.replaceChildren(...(tab ? [tab.body] : []));
+    queryArea.hidden = !tab;
   }
   function addQuery(d, objects = false) {
     const tab = { d, body: el("div", undefined, "rw-panel"), page: 0 };
@@ -1057,13 +1131,22 @@ export async function databases(ui, generation) {
     const schema = ui.input(t("数据库", "Database"), d.Database || "");
     const controls = el("div", undefined, "rw-tools"),
       result = el("div", undefined, "rw-scroll"),
-      status = el("small");
+      status = el("small"),
+      previous = el("details"),
+      executed = el("pre");
+    previous.append(el("summary", t("结果来源", "Result source")), executed);
+    function identifyResult() {
+      previous.hidden = !tab.result || query.value === executed.textContent;
+    }
+    query.addEventListener("input", identifyResult);
     tab.body.append(query);
     if (d.Engine === "mysql") tab.body.append(schema);
-    tab.body.append(controls, status, result);
+    tab.body.append(controls, status, previous, result);
     function display() {
       result.replaceChildren();
       const data = tab.result;
+      identifyResult();
+      for (const control of resultActions) control.disabled = !data;
       if (!data) return;
       const grid = el("table", undefined, "rw-data"),
         head = el("tr");
@@ -1089,21 +1172,25 @@ export async function databases(ui, generation) {
     async function run(kind) {
       tab.controller?.abort();
       const c = new AbortController();
+      const statement = query.value;
       tab.controller = c;
+      // Each execution owns its results and exports, including errors and cancellations.
+      tab.result = null;
+      display();
       status.textContent = t("执行中", "Running");
       try {
         let data;
         if (d.Engine === "postgres")
           data = await api(
             kind === "objects" ? "db.objects" : "db.query",
-            { ID: d.ID, Value: query.value },
+            { ID: d.ID, Value: statement },
             c.signal,
           );
         else {
           const body = new URLSearchParams({
             csrf_token: ui.root.dataset.csrf,
             database: schema.value,
-            statement: query.value,
+            statement,
             max_rows: "500",
           });
           const response = await fetch(
@@ -1132,9 +1219,11 @@ export async function databases(ui, generation) {
             More: v.Truncated,
           };
         }
+        c.signal.throwIfAborted();
         if (tab.controller === c) {
           tab.page = 0;
           tab.result = data;
+          executed.textContent = kind === "objects" ? t("数据库对象", "Database objects") : statement;
           display();
         }
       } catch (e) {
@@ -1143,9 +1232,8 @@ export async function databases(ui, generation) {
             e.name === "AbortError" ? t("已取消", "Cancelled") : e.message;
       }
     }
-    controls.append(
-      button(t("执行", "Run"), () => run("query"), "rw-btn primary"),
-      button(t("取消", "Cancel"), () => tab.controller?.abort()),
+    tab.run = button(t("执行", "Run"), () => run("query"), "rw-btn primary");
+    const resultActions = [
       button("‹", () => {
         tab.page = Math.max(0, tab.page - 1);
         display();
@@ -1187,72 +1275,34 @@ export async function databases(ui, generation) {
             chart(el, [tab.result.Rows.map((r) => Number(r[col]) || 0)]),
           );
       }),
+    ];
+    const dispose = () => tab.controller?.abort();
+    ui.abort.signal.addEventListener("abort", dispose, { once: true });
+    controls.append(
+      tab.run, button(t("取消", "Cancel"), dispose), ...resultActions,
       button(t("关闭", "Close"), () => {
-        tab.controller?.abort();
+        dispose();
+        ui.abort.signal.removeEventListener("abort", dispose);
         tabs.splice(tabs.indexOf(tab), 1);
-        if (tabs.length) activate(tabs.at(-1));
-        else {
-          editor.replaceChildren();
-          tabbar.replaceChildren();
-        }
+        for (const [key, value] of selected) if (value === tab) selected.delete(key);
+        activate(tabs.filter(visible).at(-1));
       }),
     );
+    display();
     activate(tab);
     if (objects) run("objects");
   }
-  for (const d of list) {
-    const row = el("div", undefined, "rw-panel"),
-      bar = el("div", undefined, "rw-tools");
-    row.append(
-      el("strong", d.Name + " · " + d.Engine),
-      el(
-        "small",
-        d.Address +
-          ":" +
-          d.Port +
-          " · " +
-          (state.catalog.Hosts.find((h) => h.ID === d.HostID)?.Name ||
-            t("直连", "Direct")),
-      ),
-      bar,
-    );
-    content.append(row);
-    if (d.Engine === "postgres") {
-      bar.append(
-        button(t("对象", "Objects"), () => addQuery(d, true)),
-        button(t("编辑", "Edit"), () => pg(d)),
-        button(t("删除", "Delete"), async () => {
-          if (await dialog(t("删除", "Delete") + " · " + d.Name, [])) {
-            await api("db.delete", { ID: d.ID });
-            ui.render();
-          }
-        }),
-      );
-    } else {
-      const a = el("a", t("打开数据库", "Open database"), "rw-btn");
-      a.href =
-        "/resources/databases?engine=" +
-        d.Engine +
-        "&instance=" +
-        encodeURIComponent(d.ID);
-      bar.append(
-        a,
-        button(t("连接方式", "Connection"), async () => {
-          const v = await dialog(
-            d.Name,
-            [["HostID", t("SSH 跳板", "SSH jump host"), databaseHosts(d.HostID)]],
-            d,
-          );
-          if (v) {
-            await api("db.link", { Database: { ...d, ...v } });
-            ui.render();
-          }
-        }),
-      );
+  function update(list, host) {
+    scope = host;
+    for (const tab of tabs) {
+      const connection = list.find((d) => d.ID === tab.d.ID && d.Engine === tab.d.Engine);
+      if (connection) Object.assign(tab.d, connection);
+      else tab.controller?.abort();
+      tab.run.disabled = !connection;
+      tab.run.title = connection ? "" : t("连接已删除", "Connection deleted");
     }
-    if (d.Engine !== "redis")
-      bar.append(button(t("查询标签", "Query tab"), () => addQuery(d)));
+    const active = selected.get(scope);
+    activate(active && visible(active) ? active : tabs.filter(visible).at(-1));
   }
-  content.append(queryArea);
-  queryArea.append(tabbar, editor);
+  return { element: queryArea, addQuery, update };
 }

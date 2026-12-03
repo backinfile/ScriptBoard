@@ -109,8 +109,9 @@ func ClassifySeverity(line string) Severity {
 		strings.Contains(value, "panic") {
 		return SeverityError
 	}
-	if strings.Contains(value, "warn") ||
-		strings.Contains(value, "warning") {
+	// PowerShell writes a localized prefix when warning records are rendered as text.
+	prefix := strings.TrimSpace(value)
+	if strings.Contains(value, "warn") || strings.HasPrefix(prefix, "警告:") || strings.HasPrefix(prefix, "警告：") {
 		return SeverityWarning
 	}
 	return SeverityNormal

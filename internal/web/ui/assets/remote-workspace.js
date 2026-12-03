@@ -252,13 +252,18 @@ export function mountWorkspace(root) {
                 : n.value;
         if (submit) {
           save.disabled = cancel.disabled = close.disabled = true;
+          form.setAttribute("aria-busy", "true");
+          error.textContent = "";
           try {
             await submit(draft);
           } catch (e) {
-            error.textContent = e.message;
+            error.textContent = window.ScriptBoardStepUpCancelled?.(e)
+              ? t("已取消身份验证", "Verification cancelled")
+              : e.message;
             error.scrollIntoView({ block: "nearest" });
             return;
           } finally {
+            form.removeAttribute("aria-busy");
             save.disabled = cancel.disabled = close.disabled = false;
           }
         }
@@ -393,6 +398,11 @@ export function mountWorkspace(root) {
         ),
       );
     }
+    if (page === "databases") {
+      const all = link(t("全部数据库", "All databases"), "/remote/databases", "database", "rw-host");
+      all.setAttribute("aria-current", String(!state.host));
+      out.prepend(all);
+    }
     for (const [folder, members] of groups) {
       out.append(
         el(
@@ -459,13 +469,10 @@ export function mountWorkspace(root) {
     return menu(h.Name + " · " + t("更多操作", "More actions"), actions);
   }
   function hostButton(h) {
-    const b = button(
-      "",
-      async () => {
-        location.assign(hostURL(h, state.tab));
-      },
-      "rw-host",
-    );
+    const href = hostURL(h, state.tab);
+    const b = page === "databases"
+      ? link("", href, null, "rw-host")
+      : button("", () => location.assign(href), "rw-host");
     b.setAttribute("aria-current", String(h.ID === state.host));
     b.append(
       el("strong", h.Name),
@@ -865,6 +872,7 @@ export function mountWorkspace(root) {
       head.hidden = true;
       global.append(hostMenu(h));
     } else if (h) {
+      head.hidden = false;
       const info = el("div");
       info.append(
         el("h2", h.Name),
@@ -872,7 +880,9 @@ export function mountWorkspace(root) {
       );
       head.append(info, hostMenu(h));
     }
+    if (!h) head.hidden = true;
     const nav = get(".rw-nav");
+    nav.hidden = !h;
     nav.replaceChildren();
     for (const [key, cn, en] of [
       ["terminal", "终端", "Terminal"],
@@ -900,9 +910,20 @@ export function mountWorkspace(root) {
       content.append(empty(t("主机已停用", "Host disabled"), "server"));
     window.ScriptBoardRenderIcons?.(root);
   }
+  if (page === "databases") root.switchDatabaseScope = (destination, push) => {
+    if (destination.pathname !== "/remote/databases" || !state.alive) return false;
+    const id = destination.searchParams.get("host") || "";
+    if (id && !state.catalog.Hosts.some((h) => h.ID === id)) return false;
+    if (push && destination.href !== location.href)
+      history.pushState({ pjax: true }, "", destination.href);
+    get(".rw-layout").hidden = false;
+    state.host = id;
+    render();
+    return true;
+  };
   async function refresh() {
     state.catalog = await api("catalog");
-    if (query.get("host") && !host() && !directory && !rulesPage) {
+    if (state.host && !host() && !directory && !rulesPage) {
       get(".rw-layout").hidden = true;
       global.replaceChildren(
         link(t("主机管理", "Hosts"), "/remote/hosts", "arrow-left", "button"),
@@ -911,8 +932,8 @@ export function mountWorkspace(root) {
       window.ScriptBoardRenderIcons?.(root);
       return;
     }
-    if (!monitorPage && !host()) state.host = saved("selected-host", "");
-    if (!monitorPage && !host()) state.host = state.catalog.Hosts[0]?.ID || "";
+    if (page !== "databases" && !monitorPage && !host()) state.host = saved("selected-host", "");
+    if (page !== "databases" && !monitorPage && !host()) state.host = state.catalog.Hosts[0]?.ID || "";
     render();
   }
   handle(async () => {

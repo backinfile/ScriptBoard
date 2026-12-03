@@ -189,6 +189,11 @@ func TestExistingCheckoutPreservesGitDirectory(t *testing.T) {
 	if metadata, err := os.Stat(filepath.Join(target, ".git")); err != nil || !metadata.IsDir() {
 		t.Fatalf("existing metadata was relocated: %v", err)
 	}
+	gitTestCommand(t, fixture.git, target, "config", "--unset", "remote.origin.url")
+	result, err = checkout.Apply(t.Context(), project, Request{ProjectID: project.ID, Action: Overview})
+	if !errors.Is(err, errExistingOrigin) || result.SetupIssue != "origin" {
+		t.Fatalf("missing origin setup state = %+v, %v", result, err)
+	}
 	gitTestCommand(t, fixture.git, target, "config", "include.path", "some-config")
 	request := Request{ProjectID: project.ID, Action: Sync}
 	if _, err := checkout.Apply(context.Background(), project, request); err == nil || !strings.Contains(err.Error(), "configuration") {

@@ -8858,13 +8858,22 @@ body:has(> .error-page) {
 .redis-scan-toolbar__status { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 4px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .redis-scan-toolbar__status > svg { width: 15px; height: 15px; color: var(--accent); }
 .redis-key-browser { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(20rem, .85fr); min-height: 31rem; }
-.redis-key-groups { min-width: 0; border-right: 1px solid var(--rule); }
+.redis-key-groups { container-type: inline-size; min-width: 0; border-right: 1px solid var(--rule); }
 .redis-key-group > summary { min-height: 54px; padding: 8px 16px; background: var(--surface); }
 .redis-key-group > summary h3 { font-size: .84rem; }
 .redis-key-group > summary code { font-size: .65rem; }
 .redis-key-group > summary > div > svg { width: 18px; height: 18px; }
 .redis-key-list { border-top: 1px solid var(--rule); }
 .redis-key-row { display: grid; grid-template-columns: minmax(0, 1fr) 5rem 6rem 6rem; gap: 1rem; align-items: center; min-height: 3rem; padding: 0 16px; color: var(--ink); border-bottom: 1px solid var(--rule); font-size: .8125rem; text-decoration: none; }
+/* Reserve room for key names when the inspector narrows the list on desktop. */
+@container (max-width: 32rem) {
+  .redis-key-row { grid-template-columns: minmax(0, 1fr) 5rem 6rem; }
+  .redis-key-row > :nth-child(4) { display: none; }
+}
+@container (max-width: 24rem) {
+  .redis-key-row { grid-template-columns: minmax(0, 1fr) 5rem; }
+  .redis-key-row > :nth-child(3) { display: none; }
+}
 .redis-key-row:not(.redis-key-row--head):hover { background: var(--surface-2); }
 .redis-key-row.is-selected { color: var(--accent-text); background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .redis-key-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

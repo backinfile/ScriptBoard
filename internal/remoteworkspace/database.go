@@ -236,12 +236,16 @@ func (s *Service) database(ctx context.Context, r Request) (any, error) {
 	if r.Action == "db.objects" {
 		query = "SELECT table_schema, table_name, table_type FROM information_schema.tables ORDER BY 1,2"
 	}
-	// A single subquery keeps transaction control and write statements outside the read-only console.
-	query = strings.TrimSuffix(query, ";")
-	if strings.Contains(query, ";") || query == "" {
-		return nil, errors.New("enter one read-only query")
+	// PostgreSQL parses one cursor query via the extended protocol, including quoted semicolons and comments.
+	cursor, e := tx.PrepareContext(ctx, "DECLARE scriptboard_result NO SCROLL CURSOR FOR "+query)
+	if e != nil {
+		return nil, e
 	}
-	rows, e := tx.QueryContext(ctx, "SELECT * FROM ("+query+") AS scriptboard_result LIMIT 501")
+	defer cursor.Close()
+	if _, e = cursor.ExecContext(ctx); e != nil {
+		return nil, e
+	}
+	rows, e := tx.QueryContext(ctx, "FETCH FORWARD 501 FROM scriptboard_result")
 	if e != nil {
 		return nil, e
 	}

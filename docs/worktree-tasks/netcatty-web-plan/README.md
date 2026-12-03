@@ -246,6 +246,8 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 你来以用户角度全部走一遍所有操作，review下，看看有啥问题
 
+> 全部优化
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -261,6 +263,8 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 在数据库新增与编辑抽屉选择 SSH 跳板，复用主机管理中的连接链及现有数据库拨号。验证直连、跳板和修改后的连接路径。
 
 以外部 Chrome 走查全站入口，在本机受管部署和独立测试数据上执行跨页任务，记录可复现的问题与实际验证范围。
+
+按全站复核报告修复九项问题，用原复现路径验证远程文件、数据库、日志及 Git 登记。
 
 ## 结果
 
@@ -366,3 +370,7 @@ Web 直接响应嵌入的资源字符串，各页在首次打开时装配引用�
 ### 用户操作复核
 
 [全站用户操作复核](user-journey-review.md)记录页面、真实操作、问题复现和验收条件。
+
+### 全站复核问题修复
+
+修复远程文件保存、查询结果与导出、主机筛选和草稿、数据库配置抽屉、PostgreSQL 只读查询、Redis 键列、中文警告级别和 Git 登记状态。中英文 README 已更新。本机受管部署保留测试数据，九项问题的原始复现及[修复复测](user-journey-review.md#修复复测)可在同一报告中对照。

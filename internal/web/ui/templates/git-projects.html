@@ -67,10 +67,10 @@
           </div></div>
         </div></td>
         <td data-label="{{t $.Locale "git.branch"}}"><div class="git-branch-cell">{{if .Status.Branch}}<code>{{.Status.Branch}}</code>{{else}}—{{end}}<small><code>{{$.Short .Status.Commit}}</code></small></div></td>
-        <td data-label="{{t $.Locale "git.workspace"}}"><span class="status-chip" data-state="{{.State}}">{{$.StatusLabel .State}}</span></td>
+        <td data-label="{{t $.Locale "git.workspace"}}"><span class="status-chip" data-state="{{.State}}">{{$.StatusLabel .State}}</span>{{if .SetupIssue}}<small>{{$.ProjectMessage .}}</small>{{end}}</td>
         <td data-label="{{t $.Locale "git.latest"}}">{{.Last}}</td>
         <td class="record-actions"><div class="record-actions__group">
-          {{if $.CanWrite}}<form method="post" action="/resources/git-projects/sync" data-async>
+          {{if and $.CanWrite (not .SetupIssue)}}<form method="post" action="/resources/git-projects/sync" data-async>
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="project_id" value="{{.ID}}">
             <button class="button button--compact button--quiet" type="submit"><span data-lucide="download" aria-hidden="true"></span>{{if .Status.Cloned}}{{t $.Locale "git.update"}}{{else}}{{t $.Locale "git.clone"}}{{end}}</button>
           </form>{{end}}
@@ -117,7 +117,7 @@
     </form>
     {{else if eq .Kind "detail"}}
     <div class="drawer-body git-detail-body">
-      {{if .Project.Message}}<p class="page-error" role="alert">{{.Project.Message}}</p>{{end}}
+      {{if .Project.Message}}<p class="page-error" role="alert">{{$.ProjectMessage .Project}}</p>{{end}}
       <span class="status-chip" data-state="{{.Project.State}}">{{.StatusLabel .Project.State}}</span>
       <dl class="git-facts">
         <div><dt>{{t .Locale "git.directory"}}</dt><dd><code>{{.Project.Directory}}</code>{{if .Project.DirectoryURL}} <a class="button button--compact button--quiet" href="{{.Project.DirectoryURL}}"><span data-lucide="folder-open" aria-hidden="true"></span>{{t .Locale "git.open_directory"}}</a>{{end}}</dd></div>
@@ -148,7 +148,7 @@
       <div class="drawer-body">
         {{if eq .Kind "switch"}}
           <input type="hidden" name="project_id" value="{{.Project.ID}}">
-          {{if .Project.Message}}<p class="page-error" role="alert">{{.Project.Message}}</p>{{end}}
+          {{if .Project.Message}}<p class="page-error" role="alert">{{$.ProjectMessage .Project}}</p>{{end}}
           <label>{{t .Locale "git.target_branch"}}<select name="branch" required>{{range .Project.Status.Branches}}<option value="{{.Name}}" {{if eq .Name $.Project.Status.Branch}}selected{{end}}>{{.Name}}{{if not .Local}} · origin{{end}}</option>{{end}}</select></label>
         {{else}}
           <p class="page-error">{{if eq .Kind "force"}}{{t .Locale "git.force_hint"}}{{else}}{{t .Locale "git.discard_hint"}}{{end}}</p>

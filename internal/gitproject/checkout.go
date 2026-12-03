@@ -73,8 +73,9 @@ type Request struct {
 }
 
 type Result struct {
-	Before Status
-	After  Status
+	Before     Status
+	After      Status
+	SetupIssue string `json:",omitempty"`
 }
 
 const (
@@ -206,6 +207,13 @@ func (checkout *Checkout) Apply(ctx context.Context, project Project, request Re
 	if project.Existing {
 		repository.dir = filepath.Join(target, ".git")
 		remote, err := repository.existingRemote(ctx, checkout)
+		// Carry actionable setup failures across the Broker boundary for existing registrations.
+		switch err {
+		case errExistingOrigin:
+			return Result{SetupIssue: "origin"}, err
+		case errExistingAccess:
+			return Result{SetupIssue: "access"}, err
+		}
 		if err != nil {
 			return Result{}, err
 		}

@@ -16,7 +16,7 @@ export async function fileBrowser(ui, hostID, generation) {
         .map((p) => p.load()),
     );
   }
-  async function transfer(title, host, dir, work, review) {
+  async function transfer(title, host, dir, work) {
     const line = el("div", undefined, "rw-row"),
       label = el("span", title);
     queue.prepend(line);
@@ -44,23 +44,13 @@ export async function fileBrowser(ui, hostID, generation) {
           );
           return;
         }
-        const conflict = review && e.code === "file_changed";
         line.replaceChildren(
           label,
           el(
             "span",
             e.name === "AbortError" ? t("已取消", "Cancelled") : e.message,
           ),
-          button(
-            conflict
-              ? t("重新读取并对照", "Reload and compare")
-              : t("重试", "Retry"),
-            conflict
-              ? async () => {
-                  if (await review()) await run();
-                }
-              : run,
-          ),
+          button(t("重试", "Retry"), run),
         );
         return;
       }
@@ -82,6 +72,68 @@ export async function fileBrowser(ui, hostID, generation) {
       await refresh();
     }
     await run();
+  }
+  async function editFile(host, dir, entry) {
+    const read = () => api("file.text", { HostID: host, Path: entry.Path });
+    const decode = (data) => new TextDecoder("utf-8", { fatal: true }).decode(bytes(data.Data));
+    let server = await read();
+    if (!active()) return;
+    let original = decode(server), form, saving;
+    const url = location.href;
+    const beforeLeave = async () => {
+      if (saving) return saving.then(() => true, () => false);
+      return form.elements.text.value === original ||
+        window.confirm(t("放弃文件修改？", "Discard file changes?"));
+    };
+    const beforeUnload = (event) => {
+      if (saving || form.elements.text.value !== original) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    try {
+      // Keep the draft in the editor until the remote commit is acknowledged.
+      const saved = await dialog(entry.Name, [
+        ["current", t("服务器当前内容", "Current server text"), "area", { readOnly: true }],
+        ["text", t("文本", "Text"), "area"],
+      ], { text: original }, t("保存", "Save"), {
+        configure(node) {
+          if (form) return;
+          form = node;
+          form.elements.current.closest("label").hidden = true;
+          ui.root.remoteFileEditor = { url, beforeLeave };
+          window.addEventListener("beforeunload", beforeUnload);
+        },
+        async submit(draft) {
+          form.elements.text.readOnly = true;
+          saving = upload(host, entry.Path, new Blob([draft.text]), ui.abort.signal, () => {}, server.Version);
+          try {
+            await saving;
+            original = draft.text;
+          } catch (error) {
+            if (error.code === "file_changed" || error.code === "commit_unknown") {
+              server = await read();
+              original = decode(server);
+              form.elements.current.value = original;
+              form.elements.current.closest("label").hidden = false;
+            }
+            throw error;
+          } finally {
+            form.elements.text.readOnly = false;
+            saving = null;
+          }
+        },
+      });
+      if (saved && active()) {
+        const line = el("div", undefined, "rw-row");
+        line.append(el("span", entry.Name), el("span", t("已完成", "Completed")));
+        queue.prepend(line);
+        await refreshDirectory(host, dir);
+      }
+    } finally {
+      if (ui.root.remoteFileEditor?.beforeLeave === beforeLeave) delete ui.root.remoteFileEditor;
+      window.removeEventListener("beforeunload", beforeUnload);
+    }
   }
   async function upload(host, path, blob, signal, report, version = "") {
     const key = await api(
@@ -399,48 +451,7 @@ export async function fileBrowser(ui, hostID, generation) {
               }
               const h = p.host,
                 dir = p.path;
-              let draft, version;
-              async function editText() {
-                const data = await api("file.text", {
-                  HostID: h,
-                  Path: entry.Path,
-                });
-                const current = new TextDecoder("utf-8", {
-                  fatal: true,
-                }).decode(bytes(data.Data));
-                const fields = [["text", t("文本", "Text"), "area"]];
-                if (draft !== undefined)
-                  fields.unshift([
-                    "current",
-                    t("服务器当前内容", "Current server text"),
-                    "area",
-                    { readOnly: true },
-                  ]);
-                const edited = await dialog(entry.Name, fields, {
-                  current,
-                  text: draft ?? current,
-                });
-                if (!edited) return false;
-                draft = edited.text;
-                version = data.Version;
-                return true;
-              }
-              if (await editText())
-                await transfer(
-                  entry.Name,
-                  h,
-                  dir,
-                  (signal, report) =>
-                    upload(
-                      h,
-                      entry.Path,
-                      new Blob([draft]),
-                      signal,
-                      report,
-                      version,
-                    ),
-                  editText,
-                );
+              await editFile(h, dir, entry);
             },
             "rw-tab",
           ),

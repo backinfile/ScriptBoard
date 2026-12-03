@@ -2296,6 +2296,16 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
   }
 
   async function navigate(url, push = true, options = {}) {
+    const workspace = document.querySelector("[data-remote-workspace]");
+    if (workspace?.switchDatabaseScope?.(new URL(url, location.href), push)) {
+      navigationRequest?.controller.abort();
+      return;
+    }
+    const remoteEditor = workspace?.remoteFileEditor;
+    if (remoteEditor && !await remoteEditor.beforeLeave()) {
+      if (!push) history.replaceState({ pjax: true }, "", remoteEditor.url);
+      return;
+    }
     closeFileConflictDialog();
     cancelTaskPanelRequest();
     navigationRequest?.controller.abort();
