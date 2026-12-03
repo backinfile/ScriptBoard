@@ -135,7 +135,8 @@ func mustWebTemplate(name string) pageTemplate {
 
 var sharedTemplateReference = regexp.MustCompile(`{{-?\s*template\s+"([^"]+)"`)
 var sharedTemplateFiles = map[string]string{
-	"settings-navigation": "settings-navigation", "settings-heading": "settings-navigation",
+	"mcp-connection-options": "mcp-connection-options",
+	"settings-navigation":    "settings-navigation", "settings-heading": "settings-navigation",
 	"deferred-loading": "deferred-region", "database-header": "database-shared", "database-connection-rail": "database-shared",
 }
 
@@ -952,9 +953,9 @@ func Open(config Config) (*App, error) {
 		}
 		application.recordAuditWithActor(event.Action, event.Target, event.Result, "oauth", event.UserID, username, role)
 	})
-	application.mcpOAuth = &mcpaccess.OAuthHTTP{Store: application.mcpStore, CanonicalExternalURL: config.CanonicalExternalURL, Limiter: mcpaccess.NewLimiter(60, 8)}
-	resource := strings.TrimRight(config.CanonicalExternalURL, "/") + "/mcp"
-	application.mcpProtocol = mcpserver.New(application.mcpStore, application, resource)
+	// Discovery, consent and token validation must use the same absolute resource URL.
+	application.mcpOAuth = &mcpaccess.OAuthHTTP{Store: application.mcpStore, Boundary: application.mcpHTTP, Limiter: mcpaccess.NewLimiter(60, 8)}
+	application.mcpProtocol = mcpserver.New(application.mcpStore, application, application.mcpHTTP)
 	if application.fileMoves != nil {
 		if err := application.fileMoves.Recover(context.Background()); err != nil {
 			application.runs.Close()

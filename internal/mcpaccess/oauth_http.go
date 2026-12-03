@@ -1,16 +1,18 @@
 package mcpaccess
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
 )
 
 type OAuthHTTP struct {
-	Store                *Store
-	CanonicalExternalURL string
-	Limiter              *Limiter
+	Store    *Store
+	Boundary *HTTPBoundary
+	Limiter  *Limiter
 }
 
 func (oauth *OAuthHTTP) allow(w http.ResponseWriter, r *http.Request) func() {
@@ -26,20 +28,8 @@ func (oauth *OAuthHTTP) allow(w http.ResponseWriter, r *http.Request) func() {
 	return release
 }
 
-func (oauth *OAuthHTTP) base(r *http.Request) string {
-	value := strings.TrimRight(strings.TrimSpace(oauth.CanonicalExternalURL), "/")
-	if value != "" {
-		return value
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host
-}
-
 func (oauth *OAuthHTTP) AuthorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
-	base := oauth.base(r)
+	base := oauth.Boundary.externalBase(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer": base, "authorization_endpoint": base + "/oauth/authorize", "token_endpoint": base + "/oauth/token", "registration_endpoint": base + "/oauth/register", "revocation_endpoint": base + "/oauth/revoke",
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{ScopeObserve, ScopeExecute},
@@ -61,10 +51,10 @@ func (oauth *OAuthHTTP) Register(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
+	// RFC 7591 clients may send additional registration metadata; only supported fields are stored.
+	body, err := io.ReadAll(r.Body)
 	var input registrationRequest
-	if decoder.Decode(&input) != nil {
+	if err != nil || json.Unmarshal(body, &input) != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata")
 		return
 	}
@@ -75,6 +65,9 @@ func (oauth *OAuthHTTP) Register(w http.ResponseWriter, r *http.Request) {
 	if !onlyValues(input.GrantTypes, "authorization_code", "refresh_token") || !onlyValues(input.ResponseTypes, "code") {
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata")
 		return
+	}
+	if strings.TrimSpace(input.ClientName) == "" {
+		input.ClientName = "MCP client"
 	}
 	client, err := oauth.Store.RegisterClient(r.Context(), input.ClientName, input.RedirectURIs, "dcr", "")
 	if err != nil {
@@ -143,16 +136,16 @@ func oauthError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
 }
 
-func ValidateAuthorizationRequest(store *Store, r *http.Request, resource string) (Client, string, []string, error) {
-	challenge := r.URL.Query().Get("code_challenge")
-	if r.URL.Query().Get("response_type") != "code" || r.URL.Query().Get("code_challenge_method") != "S256" || len(challenge) != 43 || r.URL.Query().Get("resource") != resource {
+func ValidateAuthorizationRequest(ctx context.Context, store *Store, query url.Values, resource string) (Client, string, []string, error) {
+	challenge := query.Get("code_challenge")
+	if query.Get("response_type") != "code" || query.Get("code_challenge_method") != "S256" || len(challenge) != 43 || query.Get("resource") != resource {
 		return Client{}, "", nil, ErrInvalidGrant
 	}
-	client, err := store.Client(r.Context(), r.URL.Query().Get("client_id"))
+	client, err := store.Client(ctx, query.Get("client_id"))
 	if err != nil {
 		return Client{}, "", nil, err
 	}
-	redirect := r.URL.Query().Get("redirect_uri")
+	redirect := query.Get("redirect_uri")
 	matched := false
 	for _, registered := range client.RedirectURIs {
 		if ValidateRedirectURI(registered, redirect) {
@@ -163,7 +156,7 @@ func ValidateAuthorizationRequest(store *Store, r *http.Request, resource string
 	if !matched {
 		return Client{}, "", nil, ErrInvalidGrant
 	}
-	scopes := strings.Fields(r.URL.Query().Get("scope"))
+	scopes := strings.Fields(query.Get("scope"))
 	if len(scopes) == 0 {
 		scopes = []string{ScopeObserve}
 	}

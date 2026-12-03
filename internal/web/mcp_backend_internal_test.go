@@ -7,7 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"scriptboard/internal/mcpserver"
 )
+
+func TestMCPRunCursorRetainsTiedTimestamps(t *testing.T) {
+	a, err := Open(Config{StateRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	for _, id := range []string{"a", "b", "c"} {
+		_, err := a.db.Exec(`INSERT INTO runs(id,script_path,script_path_key,script_sha256,arguments_template,arguments_json,executor,source_type,status,created_at,log_path)
+			VALUES(?, '', '', '', '', '[]', '', 'scheduler', 'failed', 100, '')`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := mcpserver.RunListInput{PageInput: mcpserver.PageInput{Limit: 1}, Status: "failed"}
+	for _, want := range []string{"c", "b", "a"} {
+		page, err := a.ListRuns(context.Background(), in)
+		if err != nil || len(page.Items) != 1 || page.Items[0].RunID != want || (page.NextCursor == "") != (want == "a") {
+			t.Fatalf("want %s, got %+v, err=%v", want, page, err)
+		}
+		in.Cursor = page.NextCursor
+	}
+}
 
 func TestMCPQuickRunPaginationAdvancesPastInvalidPublications(t *testing.T) {
 	application, err := Open(Config{StateRoot: t.TempDir()})

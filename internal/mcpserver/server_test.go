@@ -22,6 +22,15 @@ func (fakeBackend) HostStatus(context.Context) (any, error) {
 func (fakeBackend) ListQuickRuns(context.Context, string, int) (QuickRunPage, error) {
 	return QuickRunPage{}, nil
 }
+func (fakeBackend) ListRuns(context.Context, RunListInput) (Page[RunSummary], error) {
+	return Page[RunSummary]{}, nil
+}
+func (fakeBackend) ListSchedules(context.Context, PageInput) (Page[ScheduleSummary], error) {
+	return Page[ScheduleSummary]{}, nil
+}
+func (fakeBackend) ListWebsiteStatuses(context.Context, WebsiteListInput) (Page[WebsiteStatus], error) {
+	return Page[WebsiteStatus]{}, nil
+}
 func (fakeBackend) GetRun(context.Context, string) (any, error) { return map[string]any{}, nil }
 func (fakeBackend) GetRunLogs(context.Context, string, string, int) (RunLogPage, error) {
 	return RunLogPage{}, nil
@@ -81,7 +90,7 @@ func issuedAccessToken(t *testing.T, role string, scopes []string) (*mcpaccess.S
 
 func toolNames(t *testing.T, store *mcpaccess.Store, token string) map[string]bool {
 	t.Helper()
-	server := httptest.NewServer(New(store, fakeBackend{}, "https://panel.example/mcp"))
+	server := httptest.NewServer(New(store, fakeBackend{}, mcpaccess.NewHTTPBoundary("https://panel.example")))
 	t.Cleanup(server.Close)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
 	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: &http.Client{Transport: bearerTransport{token: token}}, DisableStandaloneSSE: true}, nil)
@@ -103,12 +112,12 @@ func toolNames(t *testing.T, store *mcpaccess.Store, token string) map[string]bo
 func TestToolCatalogueIsFilteredByCurrentScope(t *testing.T) {
 	store, token := issuedAccessToken(t, "viewer", []string{mcpaccess.ScopeObserve})
 	names := toolNames(t, store, token)
-	if len(names) != 4 || names["scriptboard.start_quick_run"] || names["scriptboard.stop_run"] {
+	if len(names) != 7 || !names["scriptboard.list_runs"] || !names["scriptboard.list_schedules"] || !names["scriptboard.list_website_statuses"] || names["scriptboard.start_quick_run"] || names["scriptboard.stop_run"] {
 		t.Fatalf("viewer tools=%v", names)
 	}
 	store2, token2 := issuedAccessToken(t, "operator", []string{mcpaccess.ScopeExecute})
 	names = toolNames(t, store2, token2)
-	if len(names) != 6 || !names["scriptboard.start_quick_run"] || !names["scriptboard.stop_run"] {
+	if len(names) != 9 || !names["scriptboard.start_quick_run"] || !names["scriptboard.stop_run"] {
 		t.Fatalf("operator tools=%v", names)
 	}
 }

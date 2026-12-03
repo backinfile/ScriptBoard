@@ -12,9 +12,7 @@ import (
 	"scriptboard/internal/mcpaccess"
 )
 
-var oauthConsentTemplate = template.Must(template.New("oauth-consent").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/app-v2.js"></script><title>Authorize agent · ScriptBoard</title></head><body><main class="workspace settings-workspace"><h1>Authorize agent</h1><p><strong>{{.ClientName}}</strong> requests: {{.Scope}}</p><p>Only approve clients and redirect addresses you recognize.</p><form method="post" action="/oauth/authorize" data-native>{{range $k,$v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}<input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="button button--primary" name="decision" value="approve" type="submit">Authorize</button><button class="button button--quiet" name="decision" value="deny" type="submit">Deny</button></form></main></body></html>`))
-
-func (a *App) oauthResource() string { return strings.TrimRight(a.canonicalExternalURL, "/") + "/mcp" }
+var oauthConsentTemplate = template.Must(template.New("oauth-consent").Parse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/app-v2.js"></script><title>Authorize agent · ScriptBoard</title></head><body><main class="workspace settings-workspace"><h1>Authorize agent</h1><p><strong>{{.ClientName}}</strong> requests: {{.Scope}}</p><p><code>{{.Redirect}}</code></p><form method="post" action="/oauth/authorize" data-native>{{range $k,$v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}<input type="hidden" name="csrf_token" value="{{.CSRF}}"><button class="button button--primary" name="decision" value="approve" type="submit">Authorize</button><button class="button button--quiet" name="decision" value="deny" type="submit">Deny</button></form></main></body></html>`))
 
 func (a *App) oauthAuthorize(response http.ResponseWriter, request *http.Request) {
 	if request.Method == http.MethodGet {
@@ -32,7 +30,7 @@ func (a *App) oauthAuthorizeGet(response http.ResponseWriter, request *http.Requ
 		http.Redirect(response, request, "/login", http.StatusSeeOther)
 		return
 	}
-	client, redirect, scopes, err := mcpaccess.ValidateAuthorizationRequest(a.mcpStore, request, a.oauthResource())
+	client, redirect, scopes, err := mcpaccess.ValidateAuthorizationRequest(request.Context(), a.mcpStore, request.URL.Query(), a.mcpHTTP.ResourceURL(request))
 	if err != nil {
 		http.Error(response, "invalid OAuth authorization request", http.StatusBadRequest)
 		return
@@ -57,16 +55,9 @@ func (a *App) oauthAuthorizePost(response http.ResponseWriter, request *http.Req
 		return
 	}
 	current := request.Context().Value(sessionContextKey).(session)
-	redirect := request.FormValue("redirect_uri")
 	state := request.FormValue("state")
-	query := request.URL.Query()
-	for _, name := range []string{"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"} {
-		query.Set(name, request.FormValue(name))
-	}
-	copy := request.Clone(request.Context())
-	copy.URL = &url.URL{RawQuery: query.Encode()}
-	_, validatedRedirect, scopes, err := mcpaccess.ValidateAuthorizationRequest(a.mcpStore, copy, a.oauthResource())
-	if err != nil || validatedRedirect != redirect {
+	_, redirect, scopes, err := mcpaccess.ValidateAuthorizationRequest(request.Context(), a.mcpStore, request.Form, a.mcpHTTP.ResourceURL(request))
+	if err != nil {
 		http.Error(response, "invalid OAuth authorization request", http.StatusBadRequest)
 		return
 	}

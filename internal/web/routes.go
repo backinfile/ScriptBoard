@@ -30,6 +30,8 @@ func (a *App) routes() http.Handler {
 	mux.Handle("POST /resources/workbench/state", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.saveWorkbench)))
 	mux.Handle("POST /resources/workbench/action", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.workbenchAction)))
 	if a.mcpEnabled {
+		// Support resource-specific discovery and existing clients using the root metadata URL.
+		mux.Public("GET /.well-known/oauth-protected-resource/mcp", a.mcpHTTP.ProtectedResourceMetadata)
 		mux.Public("GET /.well-known/oauth-protected-resource", a.mcpHTTP.ProtectedResourceMetadata)
 		mux.Public("GET /.well-known/oauth-authorization-server", a.mcpOAuth.AuthorizationServerMetadata)
 		mux.Public("GET /oauth/authorize", a.oauthAuthorize)
@@ -246,12 +248,14 @@ func (a *App) routes() http.Handler {
 			Locale                    webLocale
 			SettingsNavigation        settingsNavigationData
 			AgentAuthorizations       []mcpaccess.AuthorizationView
+			ConnectionOptions         []mcpConnectionOption
 		}{
 			Username: current.username, CSRFToken: current.csrfToken,
 			StartupCredentialsApplied: a.startupCredentialsApplied && current.role == identity.RoleAdministrator,
 			CanRename:                 current.role == identity.RoleAdministrator, MFAEnabled: mfaStatus.Enabled || len(passkeyUser.Credentials) > 0, Locale: resolveWebLocale(request),
 			SettingsNavigation:  newSettingsNavigation(current, resolveWebLocale(request), "account"),
 			AgentAuthorizations: agentAuthorizations,
+			ConnectionOptions:   a.mcpConnectionOptions(request, resolveWebLocale(request)),
 		})
 	})))
 	mux.Handle("POST /settings/account", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.changePassword)))

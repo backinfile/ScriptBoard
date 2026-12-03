@@ -22,7 +22,7 @@ func TestAllPageTemplatesParse(t *testing.T) {
 	for _, entry := range entries {
 		name := strings.TrimSuffix(entry.Name(), path.Ext(entry.Name()))
 		switch name {
-		case "settings-navigation", "deferred-region", "database-shared":
+		case "settings-navigation", "deferred-region", "database-shared", "mcp-connection-options":
 			continue
 		}
 		t.Run(name, func(t *testing.T) {

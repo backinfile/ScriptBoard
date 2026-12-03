@@ -180,15 +180,29 @@ For remote access, prefer a trusted VPN, zero-trust network, or HTTPS reverse pr
 
 ## MCP agent access
 
-Under **Settings → Integrations and notifications → MCP clients and access**, copy the server URL, add it to your remote OAuth-capable MCP client, and approve access in the browser. Clients that support dynamic registration register automatically. For clients that require preregistration, expand **Register a client manually**.
+Under **Settings → Integrations and notifications → MCP clients and access**, copy the command for Codex CLI or Claude Code. Operators and viewers can copy the same commands under **Settings → Account → Agent connections**. Other remote OAuth-capable MCP clients can use the server URL. Follow the client's sign-in prompt to authorize access in the browser.
 
-ScriptBoard serves Streamable HTTP MCP with OAuth and PKCE at `/mcp`. The default local URL is shown below.
+**Local stdio.** Install Node.js 22 or 24 and npm on the client machine. Copy **Local MCP (stdio configuration)** into a client that accepts `mcpServers`. The client runs a pinned version of `mcp-remote` through `npx`, downloading it on first use. The bridge serves tools over stdin/stdout and connects to the configured ScriptBoard instance with browser OAuth. A local deployment defaults to `http://127.0.0.1:8787/mcp`.
 
-```text
-http://127.0.0.1:8787/mcp
+For a private CA, set `NODE_EXTRA_CA_CERTS` to its certificate file in the bridge's `env`. For the explicit **Skip certificate verification** configuration, first run `npm install -g mcp-remote@0.17.2`. This option prevents the bridge from verifying the server's identity and exposes the connection to man-in-the-middle attacks.
+
+Codex can also register a local stdio command.
+
+```sh
+codex mcp add scriptboard -- npx -y mcp-remote@0.17.2 http://127.0.0.1:8787/mcp --transport http-only --allow-http
 ```
 
-The first request receives a 401, after which the agent discovers OAuth metadata and opens a browser for authorization. Viewer can inspect status, Quick Runs, Runs, and redacted logs. Operator and higher roles can approve `scriptboard.execute` and start published Quick Runs. MCP does not expose arbitrary files, source text, or system configuration.
+**Remote Streamable HTTP.** Connect directly to the server URL. The examples use the default local instance. For a remote deployment, use its reachable URL.
+
+```sh
+# Codex CLI
+codex mcp add scriptboard --url http://127.0.0.1:8787/mcp
+
+# Claude Code
+claude mcp add --transport http scriptboard http://127.0.0.1:8787/mcp
+```
+
+Observe access covers host status, Quick Runs, run history, schedules and website health. Filter runs by status or source, then use a returned `run_id` for details and logs. With `scriptboard.execute`, operators and higher roles can start published Quick Runs and stop runs subject to their role and ownership.
 
 Disable the complete MCP/OAuth route set in YAML with:
 

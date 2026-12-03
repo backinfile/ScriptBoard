@@ -1,0 +1,16 @@
+{{define "mcp-connection-options"}}
+    {{range .ConnectionOptions}}
+    <div class="stack">
+      <label for="{{.ID}}">{{.Label}}</label>
+      <div class="mcp-endpoint">
+        <input id="{{.ID}}" type="text" value="{{.Value}}" readonly spellcheck="false">
+        <button class="button button--primary" type="button" hidden data-copy-value="{{.Value}}" data-copy-label="{{.CopyLabel}}" data-copied-label="{{t $.Locale "settings.mcp_copied"}}" data-copy-failed-label="{{t $.Locale "settings.mcp_copy_failed"}}">
+          <span data-lucide="copy" data-copy-icon aria-hidden="true"></span><span data-copy-value-label>{{.CopyLabel}}</span>
+        </button>
+        <span class="sr-only" role="status" data-copy-value-status></span>
+      </div>
+    </div>
+    {{else}}
+    <p>{{t .Locale "settings.mcp_disabled"}}</p>
+    {{end}}
+{{end}}
