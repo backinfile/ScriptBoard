@@ -218,11 +218,17 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 按计划 全部实现吧
 
+> 都修改了什么？优化情况如何？继续搜搜还有优化空间吗
+
+> 写一个一次性全部修改好的方案
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
 
 试用后，逐项对照 Chrome 操作记录和当前代码，为已复现的问题明确修法，为依赖浏览器或受管安装的项目明确验收条件。
+
+下一次实现按[受管工作台内存优化实施方案](managed-memory-implementation.md)统一交付，沿用现有服务分工，整批验收 Web 页面、监控、SSH 终端和 SFTP 文件传输。
 
 ## 结果
 
@@ -260,3 +266,5 @@ Web 和 Broker 常驻。Broker 与 Runner 各自装配，构建依赖检查阻�
 受管 Runner 在握手、任务执行或输出收尾期间保持运行，默认空闲五分钟退出。客户端仅在提交任务前重新连接。Linux systemd 实测两项独立任务各执行一次，退出码、末行输出正常，两次唤起使用不同 PID。Windows 验证了命名管道和按需启动策略，真实服务管理器的退出与重启仍需在受管 Windows 安装上复核。
 
 本机保留试用部署，使用 HTTP 实际登录后打开主机、转发、监控和数据库四页。通过 botyun 的测试 SSH 账户产生超过 300 KiB 输出，从最近 256 KiB 的绝对偏移续读并核对末尾内容；同一终端保持连接时通过 SFTP 读取既有文件。定向回归覆盖模板并发首次访问、静态资源缓存指纹、终端回绕和 Runner 提交确认丢失。
+
+12 月 3 日空闲复测中，Web 与 Broker 合计 PSS 为 53.34 MiB。[下一次实施方案](managed-memory-implementation.md)已记录本机对照结果、文件流协议和整批验收条件。当前部署代码为 `86c7fab`。
