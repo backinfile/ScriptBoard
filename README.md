@@ -112,15 +112,29 @@ Windows 默认总额度 4 GiB、每次运行 4 GiB、单进程 2 GiB；单进程
 
 ## MCP Agent 接入
 
-在“设置 → 接入与通知 → MCP 客户端与授权”复制服务地址，添加到支持远程 MCP OAuth 的客户端，然后在浏览器授权。支持 OAuth 自动注册的客户端会自行注册。需要预注册的客户端可展开“手动注册客户端”。
+在“设置 → 接入与通知 → MCP 客户端与授权”复制当前实例的 Codex CLI 或 Claude Code 命令。执行员和观察员可在“设置 → 账户 → Agent 授权”复制命令。其他支持远程 MCP OAuth 的客户端可直接粘贴服务地址。首次连接按客户端提示在浏览器授权。
 
-ScriptBoard 默认在主服务的 `/mcp` 提供 Streamable HTTP 和 OAuth + PKCE。默认本机地址如下。
+**本地 stdio**。在客户端机器安装 Node.js 22 或 24 和 npm，将页面的“本地 MCP（stdio 配置）”复制到支持 `mcpServers` 的客户端。客户端用 `npx` 启动固定版本的 `mcp-remote`，首次使用需要下载。它通过 stdin/stdout 提供工具，连接配置中指定的 ScriptBoard 实例并复用浏览器 OAuth 授权。本机部署默认连接 `http://127.0.0.1:8787/mcp`。
 
-```text
-http://127.0.0.1:8787/mcp
+使用自签 CA 时，可在桥接进程的 `env` 中通过 `NODE_EXTRA_CA_CERTS` 指定 CA 文件。若显式选择“跳过证书验证”，先运行 `npm install -g mcp-remote@0.17.2`，再复制该项配置。此选项使桥接进程无法验证服务器身份，存在中间人攻击风险。
+
+使用 Codex 的本地 stdio 模式也可以直接添加命令。
+
+```sh
+codex mcp add scriptboard -- npx -y mcp-remote@0.17.2 http://127.0.0.1:8787/mcp --transport http-only --allow-http
 ```
 
-首次连接会收到 401，Agent 随后发现授权元数据并打开浏览器请求授权。观察员只能读取状态、Quick Run 和 Run 日志；执行员及以上角色可在批准 `scriptboard.execute` 后启动已发布的 Quick Run。MCP 不开放任意文件、源码或系统配置。
+**远程 Streamable HTTP**。客户端直接连接服务地址。以下是默认本机地址的示例，远程连接换成客户端能访问的实例地址。
+
+```sh
+# Codex CLI
+codex mcp add scriptboard --url http://127.0.0.1:8787/mcp
+
+# Claude Code
+claude mcp add --transport http scriptboard http://127.0.0.1:8787/mcp
+```
+
+观察权限支持查询主机状态、快捷执行项、运行历史、计划和网站状态。可按状态或来源筛选 Run，再用返回的 `run_id` 读取详情和日志。执行员及以上角色批准 `scriptboard.execute` 后可启动已发布的快捷执行项，或按角色权限停止 Run。
 
 可在 YAML 中关闭整组 MCP/OAuth 路由：
 

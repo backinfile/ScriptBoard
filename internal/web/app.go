@@ -123,14 +123,16 @@ func mustWebAsset(path string) string {
 
 func mustWebTemplate(name string) *template.Template {
 	path := "ui/templates/" + name + ".html"
-	databaseShared := ""
+	sharedTemplate := ""
 	if name == "mysql-databases" || name == "redis-databases" {
-		databaseShared = mustWebAsset("ui/templates/database-shared.html")
+		sharedTemplate = mustWebAsset("ui/templates/database-shared.html")
+	} else if name == "account" || name == "mcp-settings" {
+		sharedTemplate = mustWebAsset("ui/templates/mcp-connection-options.html")
 	}
 	return template.Must(template.New(name).Funcs(webTemplateFunctions()).Parse(
 		mustWebAsset("ui/templates/deferred-region.html") +
 			mustWebAsset("ui/templates/settings-navigation.html") +
-			databaseShared +
+			sharedTemplate +
 			mustWebAsset(path),
 	))
 }
@@ -920,9 +922,9 @@ func Open(config Config) (*App, error) {
 		}
 		application.recordAuditWithActor(event.Action, event.Target, event.Result, "oauth", event.UserID, username, role)
 	})
-	application.mcpOAuth = &mcpaccess.OAuthHTTP{Store: application.mcpStore, CanonicalExternalURL: config.CanonicalExternalURL, Limiter: mcpaccess.NewLimiter(60, 8)}
-	resource := strings.TrimRight(config.CanonicalExternalURL, "/") + "/mcp"
-	application.mcpProtocol = mcpserver.New(application.mcpStore, application, resource)
+	// Discovery, consent and token validation must use the same absolute resource URL.
+	application.mcpOAuth = &mcpaccess.OAuthHTTP{Store: application.mcpStore, Boundary: application.mcpHTTP, Limiter: mcpaccess.NewLimiter(60, 8)}
+	application.mcpProtocol = mcpserver.New(application.mcpStore, application, application.mcpHTTP)
 	if application.fileMoves != nil {
 		if err := application.fileMoves.Recover(context.Background()); err != nil {
 			application.runs.Close()

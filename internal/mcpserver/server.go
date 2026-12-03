@@ -16,6 +16,9 @@ import (
 type Backend interface {
 	HostStatus(context.Context) (any, error)
 	ListQuickRuns(context.Context, string, int) (QuickRunPage, error)
+	ListRuns(context.Context, RunListInput) (Page[RunSummary], error)
+	ListSchedules(context.Context, PageInput) (Page[ScheduleSummary], error)
+	ListWebsiteStatuses(context.Context, WebsiteListInput) (Page[WebsiteStatus], error)
 	GetRun(context.Context, string) (any, error)
 	GetRunLogs(context.Context, string, string, int) (RunLogPage, error)
 	StartQuickRun(context.Context, mcpaccess.Principal, StartQuickRunInput) (any, error)
@@ -46,16 +49,52 @@ type RunLogPage struct {
 	Truncated  bool          `json:"truncated"`
 }
 type PageInput struct {
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Pass the next_cursor from the previous page with the same filters"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Maximum number of items to return"`
+}
+type Page[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+type RunListInput struct {
+	PageInput
+	Status   string `json:"status,omitempty" jsonschema:"Exact Run status, for example failed or running"`
+	SourceID string `json:"source_id,omitempty" jsonschema:"Quick Run or schedule ID"`
+}
+type RunSummary struct {
+	RunID      string    `json:"run_id"`
+	Status     string    `json:"status"`
+	SourceType string    `json:"source_type"`
+	SourceID   string    `json:"source_id,omitempty"`
+	SourceName string    `json:"source_name,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+type ScheduleSummary struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Enabled    bool       `json:"enabled"`
+	Expression string     `json:"expression"`
+	NextFireAt *time.Time `json:"next_fire_at,omitempty"`
+}
+type WebsiteListInput struct {
+	PageInput
+	State string `json:"state,omitempty" jsonschema:"Optional state: pending, up, verifying, down or paused"`
+}
+type WebsiteStatus struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	State         string     `json:"state"`
+	StatusCode    int        `json:"status_code,omitempty"`
+	LatencyMS     int64      `json:"latency_ms"`
+	LastCheckedAt *time.Time `json:"last_checked_at,omitempty"`
 }
 type RunInput struct {
 	RunID string `json:"run_id" jsonschema:"Run identifier"`
 }
 type RunLogsInput struct {
 	RunID  string `json:"run_id"`
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Pass the next_cursor from the previous page with the same filters"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Maximum number of items to return"`
 }
 type StartQuickRunInput struct {
 	QuickRunID     string `json:"quick_run_id"`
@@ -71,14 +110,14 @@ type EmptyInput struct{}
 type Handler struct {
 	access   *mcpaccess.Store
 	backend  Backend
-	resource string
+	boundary *mcpaccess.HTTPBoundary
 	protocol http.Handler
 	limiter  *mcpaccess.Limiter
 }
 type principalKey struct{}
 
-func New(access *mcpaccess.Store, backend Backend, resource string) *Handler {
-	h := &Handler{access: access, backend: backend, resource: strings.TrimRight(resource, "/"), limiter: mcpaccess.NewLimiter(120, 8)}
+func New(access *mcpaccess.Store, backend Backend, boundary *mcpaccess.HTTPBoundary) *Handler {
+	h := &Handler{access: access, backend: backend, boundary: boundary, limiter: mcpaccess.NewLimiter(120, 8)}
 	h.protocol = mcp.NewStreamableHTTPHandler(h.serverForRequest, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20, PropagateRequestCancellation: true, DisableLocalhostProtection: true})
 	return h
 }
@@ -92,13 +131,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if !strings.HasPrefix(auth, "Bearer ") {
-		h.unauthorized(w)
+	scheme, token, _ := strings.Cut(auth, " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		h.boundary.RequireOAuth(w, r)
 		return
 	}
-	p, err := h.access.Authenticate(r.Context(), strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")), h.resource)
+	p, err := h.access.Authenticate(r.Context(), strings.TrimSpace(token), h.boundary.ResourceURL(r))
 	if err != nil {
-		h.unauthorized(w)
+		h.boundary.RequireOAuth(w, r)
 		return
 	}
 	principalRelease, ok := h.limiter.Acquire(p.UserID + "\x00" + p.ClientID)
@@ -113,21 +153,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.protocol.ServeHTTP(w, r.WithContext(ctx))
 }
 
-func (h *Handler) unauthorized(w http.ResponseWriter) {
-	base := strings.TrimSuffix(h.resource, "/mcp")
-	w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource", scope="scriptboard.observe"`)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
-}
-
 func boolPointer(value bool) *bool { return &value }
 func (h *Handler) serverForRequest(r *http.Request) *mcp.Server {
 	p, ok := r.Context().Value(principalKey{}).(mcpaccess.Principal)
 	if !ok {
 		return nil
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "scriptboard", Version: "1"}, &mcp.ServerOptions{Instructions: "Use published Quick Runs only. Never infer or request secret values."})
+	s := mcp.NewServer(&mcp.Implementation{Name: "scriptboard", Version: "1"}, &mcp.ServerOptions{Instructions: "Use list_runs to find a run_id for get_run or get_run_logs. List schedules and website statuses to inspect monitoring. Start only published Quick Runs."})
 	readonly := mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)}
 	mcp.AddTool(s, &mcp.Tool{Name: "scriptboard.get_host_status", Description: "Return a bounded snapshot of ScriptBoard host status.", Annotations: &readonly}, func(ctx context.Context, _ *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, any, error) {
 		out, err := h.backend.HostStatus(ctx)
@@ -136,6 +168,21 @@ func (h *Handler) serverForRequest(r *http.Request) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "scriptboard.list_quick_runs", Description: "List currently valid published Quick Runs without scripts or variables.", Annotations: &readonly}, func(ctx context.Context, _ *mcp.CallToolRequest, in PageInput) (*mcp.CallToolResult, QuickRunPage, error) {
 		out, err := h.backend.ListQuickRuns(ctx, in.Cursor, boundedLimit(in.Limit, 100))
 		return nil, out, err
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "scriptboard.list_runs", Description: "Find recent runs, newest first. Filter by status or source_id. Use run_id for details and logs.", Annotations: &readonly}, func(ctx context.Context, _ *mcp.CallToolRequest, in RunListInput) (*mcp.CallToolResult, Page[RunSummary], error) {
+		in.Limit = boundedLimit(in.Limit, 100)
+		page, err := h.backend.ListRuns(ctx, in)
+		return nil, page, err
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "scriptboard.list_schedules", Description: "List active and disabled schedules, their cron expressions and next firing times.", Annotations: &readonly}, func(ctx context.Context, _ *mcp.CallToolRequest, in PageInput) (*mcp.CallToolResult, Page[ScheduleSummary], error) {
+		in.Limit = boundedLimit(in.Limit, 100)
+		page, err := h.backend.ListSchedules(ctx, in)
+		return nil, page, err
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "scriptboard.list_website_statuses", Description: "Read the latest recorded website checks, optionally filtered by state. Does not trigger probes.", Annotations: &readonly}, func(ctx context.Context, _ *mcp.CallToolRequest, in WebsiteListInput) (*mcp.CallToolResult, Page[WebsiteStatus], error) {
+		in.Limit = boundedLimit(in.Limit, 100)
+		page, err := h.backend.ListWebsiteStatuses(ctx, in)
+		return nil, page, err
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "scriptboard.get_run", Description: "Return sanitized Run metadata and result.", Annotations: &readonly}, func(ctx context.Context, _ *mcp.CallToolRequest, in RunInput) (*mcp.CallToolResult, any, error) {
 		out, err := h.backend.GetRun(ctx, in.RunID)

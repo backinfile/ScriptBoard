@@ -16,6 +16,7 @@
       </div></section>
       <section class="settings-block"><div class="account-action-list"><a href="/settings/display" data-task-link><span data-lucide="palette" aria-hidden="true"></span><span><strong>{{t .Locale "display.title"}}</strong><small>{{t .Locale "display.browser_preference"}}</small></span><span data-lucide="chevron-right" aria-hidden="true"></span></a></div></section>
 {{if not .SettingsNavigation.CanManageExecution}}<section class="settings-block"><header class="section-heading"><div><h3>{{t .Locale "settings.agent_connections"}}</h3><p>{{t .Locale "settings.agent_hint"}}</p></div></header>
+        {{template "mcp-connection-options" .}}
         {{if .AgentAuthorizations}}<div class="account-action-list">{{range .AgentAuthorizations}}<div><span data-lucide="bot" aria-hidden="true"></span><span><strong>{{.ClientName}}</strong><small>{{.Scopes}} · {{.ClientID}}</small></span><form method="post" action="/settings/account/agents/{{.ID}}/revoke"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="button button--quiet" type="submit"><span data-lucide="unlink" aria-hidden="true"></span>{{t $.Locale "settings.revoke"}}</button></form></div>{{end}}</div>{{else}}<p>{{t .Locale "settings.agent_empty"}}</p>{{end}}
       </section>{{end}}
   </section>

@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -76,7 +77,7 @@ func TestMCPDisabledDoesNotRegisterProtocolRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = application.Close() })
-	for _, path := range []string{"/mcp", "/.well-known/oauth-protected-resource", "/oauth/token"} {
+	for _, path := range []string{"/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/oauth/token"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Host = "localhost"
 		response := httptest.NewRecorder()
@@ -85,6 +86,55 @@ func TestMCPDisabledDoesNotRegisterProtocolRoutes(t *testing.T) {
 			t.Fatalf("%s status=%d, want 404", path, response.Code)
 		}
 	}
+}
+
+func TestMCPDiscoveryFromRequestOrigin(t *testing.T) {
+	application, err := app.Open(app.Config{StateRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = application.Close() })
+	plain := httptest.NewServer(application.Handler())
+	t.Cleanup(plain.Close)
+	secure := httptest.NewTLSServer(application.Handler())
+	t.Cleanup(secure.Close)
+	// Exercise an explicit client-side certificate exception on this test listener.
+	exception := secure.Client().Transport.(*http.Transport).Clone()
+	exception.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	t.Cleanup(exception.CloseIdleConnections)
+	for _, test := range []struct {
+		name, base string
+		client     *http.Client
+	}{
+		{"http", plain.URL, plain.Client()},
+		{"verified-https", secure.URL, secure.Client()},
+		{"explicit-certificate-exception", secure.URL, &http.Client{Transport: exception}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			resp, err := test.client.Post(test.base+"/mcp", "application/json", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(resp.Header.Get("WWW-Authenticate"), test.base+"/.well-known/oauth-protected-resource") {
+				t.Fatalf("MCP challenge: %d %v", resp.StatusCode, resp.Header)
+			}
+			var metadata struct{ Resource string }
+			if err := json.Unmarshal(getBody(t, test.client, test.base+"/.well-known/oauth-protected-resource/mcp", 200), &metadata); err != nil || metadata.Resource != test.base+"/mcp" {
+				t.Fatalf("discovery resource=%q err=%v", metadata.Resource, err)
+			}
+		})
+	}
+}
+
+func TestMCPViewerCopiesConnectionFromOwnAccount(t *testing.T) {
+	admin, base := authenticatedClientWithConfig(t, app.Config{StateRoot: t.TempDir()})
+	viewer := createRoleUserClient(t, admin, base, "mcp-viewer", "viewer")
+	body := string(getBody(t, viewer, base+"/settings/account", http.StatusOK))
+	if !strings.Contains(body, "codex mcp add scriptboard") || !strings.Contains(body, base+"/mcp") {
+		t.Fatal("viewer account missing connection settings")
+	}
+	getBody(t, viewer, base+"/settings/mcp", http.StatusForbidden)
 }
 
 func TestOAuthAuthorizationResumesAfterLogin(t *testing.T) {
@@ -137,6 +187,8 @@ func TestOAuthConsentAllowsOnlyValidatedCallbackNavigation(t *testing.T) {
 	page := getBody(t, client, base+"/settings/mcp", http.StatusOK)
 	for _, expected := range []string{
 		`data-copy-value="https://panel.example/mcp"`,
+		`codex mcp add scriptboard --url`,
+		`claude mcp add --transport http scriptboard`,
 		`<details class="mcp-manual-registration">`,
 	} {
 		if !strings.Contains(string(page), expected) {
