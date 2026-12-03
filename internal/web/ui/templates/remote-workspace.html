@@ -4,11 +4,11 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="stylesheet" href="/assets/app.css?v={{assetVersion}}">
   <script defer src="/assets/app-v2.js?v={{assetVersion}}"></script>
-  <title>{{t .Locale "nav.remote"}} · ScriptBoard</title>
+  <title>{{template "remote-title" .}} · ScriptBoard</title>
 </head>
 <body>
 <main class="workspace rw" data-remote-workspace data-view="{{.View}}" data-csrf="{{.CSRFToken}}">
-  <header class="page-heading primary-page-heading"><h1>{{if eq .View "forwards"}}{{t .Locale "remote.forwards"}}{{else if eq .View "databases"}}{{t .Locale "nav.databases"}}{{else if eq .View "monitor"}}{{t .Locale "nav.monitor"}}{{else}}{{t .Locale "remote.hosts"}}{{end}}</h1><div data-global class="rw-tools"></div></header>
+  <header class="page-heading primary-page-heading"><div><p class="page-eyebrow">{{t .Locale "nav.remote"}}</p><h1>{{template "remote-title" .}}</h1><p data-rw-count></p></div><div data-global class="heading-actions"></div></header>
   <div class="rw-status" role="status" aria-live="polite"></div>
   <div class="rw-layout">
     <aside class="rw-index"><div class="rw-filter"></div><div class="rw-hosts"></div></aside>
@@ -16,3 +16,4 @@
   </div>
 </main>
 </body></html>
+{{define "remote-title"}}{{if eq .View "forwards"}}{{t .Locale "remote.forwards"}}{{else if eq .View "databases"}}{{t .Locale "nav.databases"}}{{else if eq .View "monitor"}}{{t .Locale "remote.ssh_monitor"}}{{else}}{{t .Locale "remote.hosts"}}{{end}}{{end}}

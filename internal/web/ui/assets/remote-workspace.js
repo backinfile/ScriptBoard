@@ -6,11 +6,19 @@ export function mountWorkspace(root) {
   const zh = !document.documentElement.lang.startsWith("en");
   const t = (cn, en) => (zh ? cn : en);
   const get = (s) => root.querySelector(s);
+  const query = new URLSearchParams(location.search);
+  const page = root.dataset.view;
+  const directory = page === "hosts" && !query.get("host");
+  const rulesPage = page === "forwards";
   const state = {
     catalog: { Hosts: [], Identities: [], Rules: [], Preferences: {} },
-    host: new URLSearchParams(location.search).get("host") || "",
+    host: query.get("host") || "",
     tab: {
-      hosts: "terminal",
+      hosts: directory
+        ? "directory"
+        : query.get("tab") === "files"
+          ? "files"
+          : "terminal",
       forwards: "forward",
       monitor: "monitor",
       databases: "database",
@@ -50,6 +58,51 @@ export function mountWorkspace(root) {
     b.addEventListener("click", handle(fn));
     return b;
   };
+  function icon(name) {
+    const glyph = el("span");
+    glyph.dataset.lucide = name;
+    glyph.setAttribute("aria-hidden", "true");
+    return glyph;
+  }
+  function actionButton(label, fn, glyph, cls = "button") {
+    const b = button(label, fn, cls);
+    if (glyph) b.prepend(icon(glyph));
+    return b;
+  }
+  function link(label, href, glyph, cls = "button button--quiet") {
+    const a = el("a", label, cls);
+    a.href = href;
+    if (glyph) a.prepend(icon(glyph));
+    return a;
+  }
+  function menu(label, actions) {
+    const details = el("details", undefined, "action-menu");
+    const summary = el("summary");
+    summary.setAttribute("aria-label", label);
+    summary.title = label;
+    summary.append(icon("ellipsis"));
+    const body = el("div");
+    body.append(...actions);
+    body.addEventListener("click", () => {
+      details.open = false;
+    });
+    details.append(summary, body);
+    return details;
+  }
+  function empty(label, glyph, action) {
+    const block = el("div", undefined, "rw-empty");
+    block.append(icon(glyph), el("p", label));
+    if (action) block.append(action);
+    return block;
+  }
+  function hostURL(h, tab) {
+    const path =
+      { forward: "forwards", monitor: "monitor", database: "databases" }[tab] ||
+      "hosts";
+    const params = new URLSearchParams({ host: h.ID });
+    if (tab === "files") params.set("tab", "files");
+    return "/remote/" + path + "?" + params;
+  }
   const select = (choices, value, change) => {
     const n = el("select");
     for (const [v, l] of choices) n.add(new Option(l, v));
@@ -101,7 +154,13 @@ export function mountWorkspace(root) {
       throw Error(t("请重新验证身份后重试", "Reauthenticate and try again"));
     return res.json();
   }
-  function dialog(title, fields, initial = {}, confirm = t("保存", "Save")) {
+  function dialog(
+    title,
+    fields,
+    initial = {},
+    confirm = t("保存", "Save"),
+    { configure, submit } = {},
+  ) {
     return new Promise((resolve) => {
       const d = el("dialog"),
         form = el("form");
@@ -123,28 +182,51 @@ export function mountWorkspace(root) {
         }
         if (opts?.required) n.required = true;
         if (opts?.readOnly) n.readOnly = true;
+        n.name = key;
         const l = el("label", undefined, "rw-field");
         l.append(el("span", label), n);
         form.append(l);
         values.push([key, n, kind]);
+      }
+      if (configure) {
+        configure(form);
+        form.addEventListener("change", () => configure(form));
       }
       const cancel = button(t("取消", "Cancel"), () => d.close());
       const save = el("button", confirm, "rw-btn primary");
       save.type = "submit";
       const foot = el("footer");
       foot.append(cancel, save);
-      form.append(foot);
+      const error = el("p", undefined, "rw-form-error");
+      error.setAttribute("role", "alert");
+      form.append(error, foot);
+      d.addEventListener("cancel", (e) => {
+        if (save.disabled) e.preventDefault();
+      });
       let value = null;
-      form.onsubmit = (e) => {
+      form.onsubmit = async (e) => {
         e.preventDefault();
-        value = {};
+        if (save.disabled) return;
+        const draft = {};
         for (const [k, n, kind] of values)
-          value[k] =
+          draft[k] =
             kind === "checkbox"
               ? n.checked
               : kind === "number"
                 ? Number(n.value)
                 : n.value;
+        if (submit) {
+          save.disabled = cancel.disabled = true;
+          try {
+            await submit(draft);
+          } catch (e) {
+            error.textContent = e.message;
+            return;
+          } finally {
+            save.disabled = cancel.disabled = false;
+          }
+        }
+        value = draft;
         d.close();
       };
       d.onclose = () => {
@@ -199,6 +281,11 @@ export function mountWorkspace(root) {
     content,
     host,
     hostOptions,
+    icon,
+    actionButton,
+    link,
+    menu,
+    empty,
     pref,
     saved,
     refresh,
@@ -212,22 +299,26 @@ export function mountWorkspace(root) {
     t("搜索主机、分组、标签", "Search hosts, groups and tags"),
   );
   let filter = "all";
-  get(".rw-filter").append(
-    search,
-    select(
-      [
-        ["all", t("全部主机", "All hosts")],
-        ["favorite", t("收藏", "Favorites")],
-        ["recent", t("最近连接", "Recent")],
-      ],
-      filter,
-      (v) => {
-        filter = v;
-        list();
-      },
-    ),
-  );
-  search.oninput = list;
+  if (!rulesPage) {
+    const scopeLabel = t("筛选主机", "Filter hosts");
+    get(".rw-filter").append(
+      search,
+      select(
+        [
+          ["all", t("全部主机", "All hosts")],
+          ["favorite", t("收藏", "Favorites")],
+          ["recent", t("最近连接", "Recent")],
+        ],
+        filter,
+        (v) => {
+          filter = v;
+          list();
+        },
+      ),
+    );
+    get(".rw-filter select").setAttribute("aria-label", scopeLabel);
+    search.oninput = list;
+  }
   function list() {
     const out = get(".rw-hosts");
     out.replaceChildren();
@@ -250,6 +341,16 @@ export function mountWorkspace(root) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(h);
     }
+    if (!hosts.length) {
+      out.append(
+        empty(
+          state.catalog.Hosts.length
+            ? t("没有匹配的主机", "No matching hosts")
+            : t("尚无 SSH 主机", "No SSH hosts"),
+          "server",
+        ),
+      );
+    }
     for (const [folder, members] of groups) {
       out.append(
         el(
@@ -257,16 +358,69 @@ export function mountWorkspace(root) {
           recent ? t("最近连接", "Recent") : folder || t("未分组", "Ungrouped"),
         ),
       );
-      for (const h of members) out.append(hostButton(h));
+      for (const h of members)
+        out.append(directory ? hostRow(h) : hostButton(h));
     }
+    window.ScriptBoardRenderIcons?.(out);
+  }
+  function hostRow(h) {
+    const row = el("article", undefined, "rw-inventory-row");
+    const title = el("div", undefined, "rw-inventory-name");
+    title.append(icon("server"), el("strong", h.Name));
+    if (h.Favorite) title.append(el("small", t("收藏", "Favorite"), "rw-dim"));
+    const address = el("div", undefined, "rw-endpoint");
+    address.append(
+      el("code", h.Login + "@" + h.Address + ":" + h.Port),
+      el(
+        "small",
+        [
+          { linux: "Linux", windows: "Windows" }[h.Platform] || h.Platform,
+          h.Tags,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        "rw-dim",
+      ),
+    );
+    const actions = el("div", undefined, "rw-row-actions");
+    if (h.Disabled) actions.append(el("span", t("停用", "Disabled"), "pill"));
+    else if (!h.Fingerprint)
+      actions.append(
+        actionButton(
+          t("确认指纹", "Confirm fingerprint"),
+          () => verify(h),
+          "key-round",
+        ),
+      );
+    else
+      actions.append(
+        link(t("终端", "Terminal"), hostURL(h, "terminal"), "terminal"),
+        link(t("文件", "Files"), hostURL(h, "files"), "folder-open"),
+      );
+    actions.append(hostMenu(h));
+    row.append(title, address, actions);
+    return row;
+  }
+  function hostMenu(h) {
+    const actions = [
+      button(t("编辑", "Edit"), () => edit(h)),
+      button(t("复制", "Duplicate"), () => edit(h, true)),
+    ];
+    if (!h.Disabled)
+      actions.push(
+        button(t("测试连接", "Test connection"), () => verify(h)),
+        link(t("端口转发", "Port forwarding"), hostURL(h, "forward")),
+        link(t("数据库", "Databases"), hostURL(h, "database")),
+        link(t("监控", "Monitor"), hostURL(h, "monitor")),
+      );
+    actions.push(button(t("删除", "Delete"), () => removeHost(h)));
+    return menu(h.Name + " · " + t("更多操作", "More actions"), actions);
   }
   function hostButton(h) {
     const b = button(
       "",
       async () => {
-        state.host = h.ID;
-        await pref("selected-host", h.ID);
-        render();
+        location.assign(hostURL(h, state.tab));
       },
       "rw-host",
     );
@@ -314,14 +468,16 @@ export function mountWorkspace(root) {
         ["Passphrase", t("私钥口令", "Passphrase"), "password"],
       ],
       selected || {},
+      selected ? t("更新凭据", "Update credentials") : t("保存", "Save"),
+      {
+        submit: (draft) =>
+          api("identity.save", {
+            Identity: { ID: selected?.ID || "", Name: draft.Name },
+            Credential: draft,
+          }),
+      },
     );
-    if (data) {
-      await api("identity.save", {
-        Identity: { ID: selected?.ID || "", Name: data.Name },
-        Credential: data,
-      });
-      await refresh();
-    }
+    if (data) await refresh();
   }
   async function edit(h = {}, copy = false) {
     const values = await dialog(
@@ -364,13 +520,13 @@ export function mountWorkspace(root) {
         ...h,
         Name: copy ? h.Name + " (2)" : h.Name,
       },
+      t("保存", "Save"),
+      {
+        submit: (draft) =>
+          api("host.save", { Host: { ...draft, ID: copy ? "" : h.ID || "" } }),
+      },
     );
-    if (values) {
-      state.host = await api("host.save", {
-        Host: { ...values, ID: copy ? "" : h.ID || "" },
-      });
-      await refresh();
-    }
+    if (values) await refresh();
   }
   async function verify(h) {
     const ticket = action;
@@ -389,7 +545,7 @@ export function mountWorkspace(root) {
       await refresh();
     }
     await api("host.test", { HostID: h.ID });
-    if (ticket === action && state.host === h.ID && state.alive)
+    if (ticket === action && (directory || state.host === h.ID) && state.alive)
       message(h.Name + " · " + t("SSH 连接成功", "SSH connection succeeded"));
   }
   async function importConfig() {
@@ -439,18 +595,57 @@ export function mountWorkspace(root) {
     await api("host.import", fields);
     await refresh();
   }
-  get("[data-global]").append(
-    button(t("导入", "Import"), importConfig),
-    button(t("导出", "Export"), () =>
-      download(
-        "ssh-hosts.json",
-        JSON.stringify(state.catalog.Hosts, null, 2),
-        "application/json",
+  async function removeHost(h) {
+    const db = await api("db.list");
+    const refs = [
+      ...state.catalog.Rules.filter((r) => r.HostID === h.ID),
+      ...db.filter((d) => d.HostID === h.ID),
+      ...state.catalog.Hosts.filter((v) => v.Jump === h.ID),
+    ].map((r) => r.Name);
+    if (
+      await dialog(
+        t("删除主机", "Delete host") +
+          " · " +
+          h.Name +
+          (refs.length ? " · " + refs.join(", ") : ""),
+        [],
+        {},
+        t("删除", "Delete"),
+      )
+    ) {
+      await api("host.delete", { HostID: h.ID });
+      state.host = "";
+      await refresh();
+    }
+  }
+  const global = get("[data-global]");
+  if (directory)
+    global.append(
+      actionButton(
+        t("导入 OpenSSH", "Import OpenSSH"),
+        importConfig,
+        "upload",
+        "button button--quiet",
       ),
-    ),
-    button(t("身份", "Identity"), identity),
-    button(t("新建主机", "New host"), () => edit(), "rw-btn primary"),
-  );
+      actionButton(
+        t("导出 JSON", "Export JSON"),
+        () =>
+          download(
+            "ssh-hosts.json",
+            JSON.stringify(state.catalog.Hosts, null, 2),
+            "application/json",
+          ),
+        "download",
+        "button button--quiet",
+      ),
+      actionButton(t("SSH 身份", "SSH identities"), identity, "key-round"),
+      actionButton(
+        t("新建主机", "New host"),
+        () => edit(),
+        "plus",
+        "button button--primary",
+      ),
+    );
   function render() {
     if (!state.alive) return;
     if (renderedHost !== state.host || renderedTab !== state.tab) {
@@ -461,48 +656,53 @@ export function mountWorkspace(root) {
     cleanupView();
     cleanupView = () => {};
     state.generation++;
-    list();
     content.replaceChildren();
+    root.dataset.surface = directory
+      ? "directory"
+      : rulesPage
+        ? "rules"
+        : "desk";
+    get(".rw-index").hidden = rulesPage;
+    get(".rw-desk").hidden = directory;
+    const count = get("[data-rw-count]");
+    if (directory)
+      count.textContent =
+        state.catalog.Hosts.length +
+        t(" 台主机", state.catalog.Hosts.length === 1 ? " host" : " hosts");
+    if (!rulesPage) list();
+    if (directory || rulesPage) {
+      desk.show(false);
+      get(".rw-head").hidden = true;
+      get(".rw-nav").hidden = true;
+      if (rulesPage) {
+        global.replaceChildren();
+        cleanupView = connections(ui, state.generation);
+      }
+      window.ScriptBoardRenderIcons?.(root);
+      return;
+    }
     const h = host(),
       head = get(".rw-head");
     head.replaceChildren();
-    const info = el("div");
-    info.append(
-      el("h2", h?.Name || t("主机管理", "Hosts")),
-      el("small", h ? h.Login + "@" + h.Address + ":" + h.Port : ""),
+    const back = link(
+      t("主机管理", "Hosts"),
+      "/remote/hosts",
+      "arrow-left",
+      "button",
     );
-    head.append(info);
-    if (h) {
-      const actions = el("div", undefined, "rw-tools");
-      actions.append(
-        button(t("测试连接", "Test"), () => verify(h)),
-        button(t("编辑", "Edit"), () => edit(h)),
-        button(t("复制", "Duplicate"), () => edit(h, true)),
-        button(t("删除", "Delete"), async () => {
-          const db = await api("db.list");
-          const refs = [
-            ...state.catalog.Rules.filter((r) => r.HostID === h.ID),
-            ...db.filter((d) => d.HostID === h.ID),
-            ...state.catalog.Hosts.filter((v) => v.Jump === h.ID),
-          ].map((r) => r.Name);
-          if (
-            await dialog(
-              t("删除主机", "Delete host") +
-                " · " +
-                h.Name +
-                (refs.length ? " · " + refs.join(", ") : ""),
-              [],
-              {},
-              t("删除", "Delete"),
-            )
-          ) {
-            await api("host.delete", { HostID: h.ID });
-            state.host = "";
-            await refresh();
-          }
-        }),
+    global.replaceChildren(back);
+    if (page === "hosts" && h) {
+      get("h1").textContent = h.Name;
+      count.textContent = h.Login + "@" + h.Address + ":" + h.Port;
+      head.hidden = true;
+      global.append(hostMenu(h));
+    } else if (h) {
+      const info = el("div");
+      info.append(
+        el("h2", h.Name),
+        el("small", h.Login + "@" + h.Address + ":" + h.Port),
       );
-      head.append(actions);
+      head.append(info, hostMenu(h));
     }
     const nav = get(".rw-nav");
     nav.replaceChildren();
@@ -513,15 +713,9 @@ export function mountWorkspace(root) {
       ["database", "数据库", "Databases"],
       ["monitor", "监控", "Monitor"],
     ]) {
-      const b = button(
-        t(cn, en),
-        () => {
-          state.tab = key;
-          render();
-        },
-        "rw-tab",
-      );
-      b.setAttribute("aria-current", String(state.tab === key));
+      if (!h) continue;
+      const b = link(t(cn, en), hostURL(h, key), null, "rw-tab");
+      if (state.tab === key) b.setAttribute("aria-current", "page");
       nav.append(b);
     }
     desk.show(state.tab === "terminal");
@@ -530,22 +724,48 @@ export function mountWorkspace(root) {
       if (state.alive && state.generation === v && error.name !== "AbortError")
         message(error.message);
     };
-    if (state.tab === "files" && h)
+    if (state.tab === "files" && h && !h.Disabled)
       fileBrowser(ui, h.ID, v).catch(reportLoadError);
-    if (state.tab === "forward") cleanupView = connections(ui, v);
     if (state.tab === "database") databases(ui, v).catch(reportLoadError);
     if (state.tab === "monitor") cleanupView = monitor(ui, v);
-    if (state.tab === "terminal") desk.toolbar();
+    if (state.tab === "terminal" && h && !h.Disabled) desk.toolbar();
+    if (page === "hosts" && h?.Disabled)
+      content.append(empty(t("主机已停用", "Host disabled"), "server"));
+    window.ScriptBoardRenderIcons?.(root);
   }
   async function refresh() {
     state.catalog = await api("catalog");
+    if (query.get("host") && !host() && !directory && !rulesPage) {
+      get(".rw-layout").hidden = true;
+      global.replaceChildren(
+        link(t("主机管理", "Hosts"), "/remote/hosts", "arrow-left", "button"),
+      );
+      message(t("找不到这台主机", "Host not found"));
+      window.ScriptBoardRenderIcons?.(root);
+      return;
+    }
     if (!host()) state.host = saved("selected-host", "");
     if (!host()) state.host = state.catalog.Hosts[0]?.ID || "";
     render();
   }
   handle(async () => {
     await refresh();
-    await desk.restore();
+    if (directory && query.get("new") === "1") {
+      const url = new URL(location.href);
+      url.searchParams.delete("new");
+      history.replaceState(history.state, "", url);
+      await edit();
+    }
+    if (
+      query.get("host") &&
+      host() &&
+      !rulesPage &&
+      saved("selected-host", "") !== state.host
+    ) {
+      await pref("selected-host", state.host);
+    }
+    if (state.tab === "terminal" && host() && !host().Disabled)
+      await desk.restore(host().ID);
   })();
   return () => {
     state.alive = false;

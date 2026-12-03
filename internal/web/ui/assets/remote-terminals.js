@@ -72,6 +72,12 @@ export function terminals(ui, node) {
   }
   function paint() {
     tabs.replaceChildren();
+    keys.hidden = !active;
+    for (const control of ui.content.querySelectorAll(
+      "[data-terminal-session]",
+    ))
+      control.disabled = !active;
+    node.classList.toggle("rw-no-session", !active);
     grid.classList.toggle("vertical", split === "vertical");
     for (const item of items) {
       const b = button(
@@ -93,6 +99,9 @@ export function terminals(ui, node) {
     active = item;
     if (state.host !== item.host) {
       state.host = item.host;
+      const url = new URL(location.href);
+      url.searchParams.set("host", item.host);
+      history.replaceState(history.state, "", url);
       ui.render();
     }
     paint();
@@ -284,8 +293,14 @@ export function terminals(ui, node) {
     if (result && active) active.term.paste(result.text);
   }
   function toolbar() {
-    const box = el("div", undefined, "rw-tools");
+    const box = el("div", undefined, "rw-tools rw-terminal-tools");
     ui.content.append(box);
+    const sessionAction = (label, fn) => {
+      const control = button(label, fn);
+      control.dataset.terminalSession = "";
+      control.disabled = !active;
+      return control;
+    };
     const open = () => {
       const h = ui.host();
       if (h && !h.Disabled) return add(h.ID);
@@ -305,7 +320,7 @@ export function terminals(ui, node) {
           persist();
         },
       ),
-      button(t("重连", "Reconnect"), async () => {
+      sessionAction(t("重连", "Reconnect"), async () => {
         if (active) {
           const old = active;
           await add(old.host);
@@ -315,7 +330,7 @@ export function terminals(ui, node) {
           persist();
         }
       }),
-      button(t("关闭标签", "Close tab"), async () => {
+      sessionAction(t("关闭标签", "Close tab"), async () => {
         if (active) {
           const old = active;
           await api("terminal.close", { ID: old.id }).catch(() => {});
@@ -367,15 +382,17 @@ export function terminals(ui, node) {
       }),
     );
     const find = input(t("搜索输出", "Search output"));
+    find.dataset.terminalSession = "";
+    find.disabled = !active;
     find.onkeydown = (e) => {
       if (e.key === "Enter") active?.search.findNext(find.value);
     };
     box.append(
       find,
-      button(t("复制", "Copy"), () =>
+      sessionAction(t("复制", "Copy"), () =>
         navigator.clipboard.writeText(active?.term.getSelection() || ""),
       ),
-      button(t("粘贴", "Paste"), async () =>
+      sessionAction(t("粘贴", "Paste"), async () =>
         active?.term.paste(await navigator.clipboard.readText()),
       ),
     );
@@ -414,9 +431,13 @@ export function terminals(ui, node) {
       node.hidden = !v;
       paint();
     },
-    async restore() {
+    async restore(hostID) {
       settings = saved("terminal-style", {});
       await restoreLayout(saved("current-layout", {}));
+      if (disposed || !hostID) return;
+      const existing = items.find((i) => i.host === hostID && !i.closed);
+      if (existing) focus(existing);
+      else await add(hostID);
     },
     dispose() {
       disposed = true;

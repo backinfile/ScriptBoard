@@ -1,5 +1,18 @@
 export function connections(ui, generation) {
   const { el, t, button, dialog, api, state, content, refresh, request } = ui;
+  const { actionButton, link, menu, empty } = ui;
+  const filters = (state.ruleFilters ||= {
+    host: new URLSearchParams(location.search).get("host") || "",
+    status: "",
+  });
+  const hosts = state.catalog.Hosts;
+  if (filters.host && !hosts.some((h) => h.ID === filters.host))
+    filters.host = "";
+  const states = {
+    running: t("运行中", "Running"),
+    stopped: t("已停止", "Stopped"),
+    failed: t("失败", "Failed"),
+  };
   const modes = {
     local: t("服务端本地转发", "Server-side local"),
     reverse: t("反向转发", "Reverse"),
@@ -15,7 +28,9 @@ export function connections(ui, generation) {
         [
           "HostID",
           t("SSH 主机", "SSH host"),
-          ui.hostOptions().filter((x) => x[0]),
+          hosts
+            .filter((h) => !h.Disabled || h.ID === rule.HostID)
+            .map((h) => [h.ID, h.Name]),
         ],
         ["Kind", t("类型", "Type"), Object.entries(modes)],
         ["Listen", t("监听地址", "Listen address")],
@@ -44,55 +59,155 @@ export function connections(ui, generation) {
         ["Auto", t("自动重连", "Auto-reconnect"), "checkbox"],
       ],
       {
-        HostID: state.host,
+        HostID:
+          (
+            hosts.find((h) => h.ID === filters.host && !h.Disabled) ||
+            hosts.find((h) => !h.Disabled)
+          )?.ID || "",
         Kind: "local",
         Listen: "127.0.0.1:0",
         Target: "127.0.0.1:80",
         Scheme: "http",
         ...rule,
       },
+      rule.State === "running" || (rule.State === "failed" && rule.Auto)
+        ? t("保存并停止", "Save and stop")
+        : t("保存", "Save"),
+      {
+        configure(form) {
+          const fields = form.elements,
+            kind = fields.Kind.value;
+          const bound = ["local", "reverse", "socks"].includes(kind);
+          const secure = kind === "web" && fields.Scheme.value === "https";
+          for (const [field, visible] of [
+            [fields.Listen, bound],
+            [fields.Target, kind !== "socks"],
+            [fields.Scheme, kind === "web"],
+            [fields.CAPEM, secure],
+            [fields.SkipVerify, secure],
+          ]) {
+            field.closest("label").hidden = !visible;
+          }
+          fields.Listen.closest("label").firstElementChild.textContent =
+            kind === "reverse"
+              ? t("SSH 主机监听地址", "SSH host listener")
+              : t("ScriptBoard 监听地址", "ScriptBoard listener");
+          fields.Target.closest("label").firstElementChild.textContent =
+            kind === "reverse"
+              ? t(
+                  "从 ScriptBoard 访问的目标",
+                  "Target reached from ScriptBoard",
+                )
+              : t("从 SSH 主机访问的目标", "Target reached from SSH host");
+          fields.HostID.required = true;
+          fields.Listen.required = bound;
+          fields.Target.required = kind !== "socks";
+        },
+        submit: (draft) =>
+          api("rule.save", { Rule: { ...draft, ID: rule.ID || "" } }),
+      },
     );
-    if (form) {
-      await api("rule.save", { Rule: { ...form, ID: rule.ID || "" } });
-      await refresh();
-    }
+    if (form) await refresh();
   }
-  content.append(
-    button(t("新建规则", "New rule"), () => edit(), "rw-btn primary"),
+  const toolbar = el("div", undefined, "rw-rule-filters"),
+    list = el("div", undefined, "rw-rule-list");
+  const rules = state.catalog.Rules;
+  const global = ui.root.querySelector("[data-global]");
+  global.append(
+    hosts.some((h) => !h.Disabled)
+      ? actionButton(
+          t("新建规则", "New rule"),
+          () => edit(),
+          "plus",
+          "button button--primary",
+        )
+      : link(
+          t("添加主机", "Add host"),
+          "/remote/hosts?new=1",
+          "plus",
+          "button button--primary",
+        ),
   );
-  for (const r of state.catalog.Rules) {
-    const box = el("div", undefined, "rw-panel"),
-      bar = el("div", undefined, "rw-tools");
-    box.append(
-      el("h3", r.Name),
+  const running = rules.filter((r) => r.State === "running").length;
+  ui.root.querySelector("[data-rw-count]").textContent = t(
+    `${rules.length} 条规则 · ${running} 条运行中`,
+    `${rules.length} ${rules.length === 1 ? "rule" : "rules"} · ${running} running`,
+  );
+  const hostFilter = ui.select(
+    [["", t("全部主机", "All hosts")], ...hosts.map((h) => [h.ID, h.Name])],
+    filters.host,
+    (v) => {
+      filters.host = v;
+      draw();
+    },
+  );
+  hostFilter.setAttribute("aria-label", t("筛选主机", "Filter by host"));
+  const statusFilter = ui.select(
+    [["", t("全部状态", "All statuses")], ...Object.entries(states)],
+    filters.status,
+    (v) => {
+      filters.status = v;
+      draw();
+    },
+  );
+  statusFilter.setAttribute("aria-label", t("筛选状态", "Filter by status"));
+  toolbar.append(hostFilter, statusFilter);
+  content.append(toolbar, list);
+  function ruleRow(r) {
+    const row = el("tr");
+    const identity = el("td"),
+      endpoint = el("td"),
+      status = el("td"),
+      ops = el("td");
+    const bar = el("div", undefined, "rw-row-actions");
+    identity.append(el("strong", r.Name), el("small", modes[r.Kind], "rw-dim"));
+    const host = hosts.find((h) => h.ID === r.HostID);
+    const source =
+      r.Kind === "web"
+        ? t("浏览器站点", "Browser site")
+        : r.Kind === "client"
+          ? t("设备端 CLI", "Device CLI")
+          : r.Bound || r.Listen;
+    endpoint.append(el("code", source));
+    if (r.Kind !== "socks")
+      endpoint.append(el("small", "→ " + r.Target, "rw-dim"));
+    status.append(
       el(
-        "small",
-        [
-          state.catalog.Hosts.find((h) => h.ID === r.HostID)?.Name,
-          modes[r.Kind],
-          r.Bound || r.Listen,
-          r.Target,
-          r.State,
-          r.Failure,
-        ]
-          .filter(Boolean)
-          .join(" · "),
+        "span",
+        states[r.State] || r.State || "—",
+        "pill" +
+          (r.State === "running"
+            ? " ok"
+            : r.State === "failed"
+              ? " danger"
+              : ""),
       ),
-      bar,
     );
-    content.append(box);
-    bar.append(
-      button(
-        r.State === "running"
-          ? t("停止", "Stop")
-          : t("启动 / 重试", "Start / retry"),
-        async () => {
+    if (r.Failure) status.append(el("small", r.Failure, "rw-rule-error"));
+    const toggle = actionButton(
+      r.State === "running"
+        ? t("停止", "Stop")
+        : r.State === "failed"
+          ? t("重试", "Retry")
+          : t("启动", "Start"),
+      async () => {
+        toggle.disabled = true;
+        try {
           await api(r.State === "running" ? "rule.stop" : "rule.start", {
             ID: r.ID,
           });
-          await refresh();
-        },
-      ),
+        } finally {
+          try {
+            await refresh();
+          } finally {
+            toggle.disabled = false;
+          }
+        }
+      },
+      r.State === "running" ? "pause" : "play",
+      "button button--quiet",
+    );
+    const more = menu(r.Name + " · " + t("更多操作", "More actions"), [
       button(t("编辑", "Edit"), () => edit(r)),
       button(t("删除", "Delete"), async () => {
         if (
@@ -107,7 +222,21 @@ export function connections(ui, generation) {
           await refresh();
         }
       }),
-    );
+    ]);
+    if (host?.Disabled && r.State !== "running") {
+      toggle.disabled = true;
+      toggle.title = t("主机已停用", "Host disabled");
+    }
+    bar.append(toggle);
+    if (r.Auto && r.State === "failed")
+      bar.append(
+        button(t("停止重连", "Stop reconnecting"), async () => {
+          await api("rule.stop", { ID: r.ID });
+          await refresh();
+        }),
+      );
+    ops.append(bar);
+    row.append(identity, el("td", host?.Name || "—"), endpoint, status, ops);
     if (r.State === "running" && ["web", "client"].includes(r.Kind))
       bar.append(
         button(
@@ -141,7 +270,53 @@ export function connections(ui, generation) {
           },
         ),
       );
+    bar.append(more);
+    return row;
   }
+  function draw() {
+    const visible = rules.filter(
+      (r) =>
+        (!filters.host || r.HostID === filters.host) &&
+        (!filters.status || r.State === filters.status),
+    );
+    list.replaceChildren();
+    if (!visible.length) {
+      list.append(
+        empty(
+          rules.length
+            ? t("没有匹配的规则", "No matching rules")
+            : t("暂无转发规则", "No forwarding rules"),
+          "network",
+        ),
+      );
+    } else {
+      const table = el("table", undefined, "rw-rules-table"),
+        head = table.createTHead().insertRow();
+      const labels = [
+        t("规则", "Rule"),
+        t("主机", "Host"),
+        t("监听 → 目标", "Listener → target"),
+        t("状态", "Status"),
+        t("操作", "Actions"),
+      ];
+      for (const label of labels) {
+        const th = el("th", label);
+        th.scope = "col";
+        head.append(th);
+      }
+      const body = table.createTBody();
+      for (const r of visible) {
+        const row = ruleRow(r);
+        Array.from(row.cells).forEach(
+          (cell, i) => (cell.dataset.label = labels[i]),
+        );
+        body.append(row);
+      }
+      list.append(table);
+    }
+    window.ScriptBoardRenderIcons?.(ui.root);
+  }
+  draw();
   let timer,
     closed = false;
   const pollStatus = el("small");

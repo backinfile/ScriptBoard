@@ -9,24 +9,17 @@
 </head>
 <body>
 <main class="workspace overview-page" data-host-overview {{if .Fleet}}data-fleet-overview{{end}} data-overview-tab="{{.Tab}}" data-range="{{.Range}}" {{if .LocalDetail}}{{if eq .Tab "summary"}}data-overview-url="/monitor/data"{{end}}{{end}}>
-  <nav class="fleet-tabs mtabs" aria-label="{{t .Locale "fleet.nodes"}}">
-    <a href="/monitor" {{if .Fleet}}aria-current="page"{{end}}><span data-lucide="layout-grid" aria-hidden="true"></span>{{t .Locale "fleet.all_nodes"}}</a>
-    {{if .CanManage}}<a href="/remote/monitor"><span data-lucide="activity" aria-hidden="true"></span>SSH</a>{{end}}
-    {{range .Nodes}}<a href="/monitor?node={{urlquery .ID}}" {{if eq $.SelectedNode .ID}}aria-current="page"{{end}}><span class="mdot {{if eq .State "current"}}ok{{else if eq .State "attention"}}warn{{else}}danger{{end}}" data-state="{{.State}}" aria-hidden="true"></span>{{.Name}}</a>{{end}}
-  </nav>
- {{if and .CanManage .Fleet}}<div data-remote-fleet class="rw-tools"></div>{{end}}
-
   {{if .Fleet}}
-  <header class="page-heading page-head fleet-heading">
+  <header class="page-heading primary-page-heading fleet-heading">
     <div>
       <p class="page-eyebrow">{{t .Locale "fleet.eyebrow"}}</p>
       <h1>{{t .Locale "fleet.title"}}</h1>
-      <p class="sub">{{len .Nodes}} {{t .Locale "fleet.nodes_total"}} · {{t .Locale "fleet.polling_note"}}</p>
+      <p><span data-fleet-count data-managed-count="{{len .Nodes}}">{{len .Nodes}}</span> {{t .Locale "fleet.nodes_total"}}</p>
     </div>
-    {{if .CanManage}}<a class="button button--primary" href="/monitor/nodes/new"><span data-lucide="plus" aria-hidden="true"></span>{{t .Locale "fleet.add_node"}}</a>{{end}}
+    {{if .CanManage}}<div class="heading-actions"><a class="button" href="/remote/monitor"><span data-lucide="activity" aria-hidden="true"></span>{{t .Locale "remote.ssh_monitor"}}</a><a class="button button--primary" href="/monitor/nodes/new"><span data-lucide="plus" aria-hidden="true"></span>{{t .Locale "fleet.add_node"}}</a></div>{{end}}
   </header>
 
-  <section class="fleet-grid" aria-label="{{t .Locale "fleet.nodes"}}">
+  <section {{if .CanManage}}data-remote-fleet{{end}} class="fleet-grid" aria-label="{{t .Locale "fleet.nodes"}}">
     {{range .Nodes}}
     <a class="fleet-card" href="/monitor?node={{urlquery .ID}}" data-fleet-node="{{.ID}}" data-state="{{.State}}">
       <div class="fc-head">
@@ -48,6 +41,19 @@
     </a>
     {{end}}
   </section>
+  {{if .CanManage}}
+  <p data-ssh-refresh-error role="status" hidden>{{t .Locale "remote.monitor_refresh_failed"}}</p>
+  <template data-ssh-card>
+    <a class="fleet-card" data-ssh-node>
+      <div class="fc-head"><span class="mdot" aria-hidden="true"></span><b data-name></b><span class="pill" data-status></span></div>
+      <p class="fc-os">SSH</p>
+      <div class="fc-ms"><div class="fc-m" data-metric="CPU"><span>CPU</span><svg class="track" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="track-bg" width="100" height="5" rx="2.5"></rect><rect class="track-fill" width="0" height="5" rx="2.5"></rect></svg><b>—</b></div>
+<div class="fc-m" data-metric="Memory"><span>{{t $.Locale "overview.memory"}}</span><svg class="track" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="track-bg" width="100" height="5" rx="2.5"></rect><rect class="track-fill" width="0" height="5" rx="2.5"></rect></svg><b>—</b></div>
+<div class="fc-m" data-metric="Disk"><span>{{t $.Locale "overview.storage"}}</span><svg class="track" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="track-bg" width="100" height="5" rx="2.5"></rect><rect class="track-fill" width="0" height="5" rx="2.5"></rect></svg><b>—</b></div></div>
+      <div class="fc-foot"><span data-diagnostic></span><time class="mono"></time></div>
+    </a>
+  </template>
+  {{end}}
   {{else}}
   <header class="page-heading page-head">
     <div>
@@ -58,6 +64,10 @@
     {{if .SelectedPeer}}<div class="heading-actions"><a class="icon-button" href="{{.SelectedPeer.Endpoint}}" target="_blank" rel="noopener noreferrer" data-native data-overview-node-open aria-label="{{t .Locale "fleet.open_remote"}}" title="{{t .Locale "fleet.open_remote"}}"><span data-lucide="external-link" aria-hidden="true"></span></a>{{if .CanManage}}<a class="button" href="/monitor/nodes/{{urlquery .SelectedPeer.ID}}/edit" data-overview-node-edit><span data-lucide="square-pen" aria-hidden="true"></span>{{t .Locale "common.edit"}}</a>{{end}}</div>{{end}}
   </header>
 
+  <nav class="fleet-tabs mtabs" aria-label="{{t .Locale "fleet.nodes"}}">
+    <a href="/monitor" {{if .Fleet}}aria-current="page"{{end}}><span data-lucide="layout-grid" aria-hidden="true"></span>{{t .Locale "fleet.all_nodes"}}</a>
+    {{range .Nodes}}<a href="/monitor?node={{urlquery .ID}}" {{if eq $.SelectedNode .ID}}aria-current="page"{{end}}><span class="mdot {{if eq .State "current"}}ok{{else if eq .State "attention"}}warn{{else}}danger{{end}}" data-state="{{.State}}" aria-hidden="true"></span>{{.Name}}</a>{{end}}
+  </nav>
   {{if .LocalDetail}}<nav class="overview-tabs mtabs" aria-label="{{t .Locale "overview.tabs"}}">
     <a href="/monitor?node={{urlquery .SelectedNode}}&range={{.Range}}" {{if eq .Tab "summary"}}aria-current="page"{{end}}><span data-lucide="activity" aria-hidden="true"></span>{{t .Locale "overview.tab.summary"}}</a>
     <a href="/monitor?node={{urlquery .SelectedNode}}&tab=details" {{if eq .Tab "details"}}aria-current="page"{{end}}><span data-lucide="list-tree" aria-hidden="true"></span>{{t .Locale "overview.tab.details"}}</a>
