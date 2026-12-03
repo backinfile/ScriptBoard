@@ -248,6 +248,10 @@ Report the resulting branch, commit, verification, cleanup state, and task docum
 
 > 全部优化
 
+> 合并到main全部提交推送，然后在botyun上部署测试测试
+
+> 合并推送到 dev（推荐）
+
 ## 计划
 
 对照 Netcatty 及官方 Database、Monitor 插件，在一个版本中实现[整版实施计划](implementation-plan.md)。选型依据和上游源码索引见[功能对照与架构方案](optimization-plan.md)。开发和验证共用本机测试部署。
@@ -376,3 +380,7 @@ Web 直接响应嵌入的资源字符串，各页在首次打开时装配引用�
 修复远程文件保存、查询结果与导出、主机筛选和草稿、数据库配置抽屉、PostgreSQL 只读查询、Redis 键列、中文警告级别和 Git 登记状态。中英文 README 已更新。本机受管部署保留测试数据，九项问题的原始复现及[修复复测](user-journey-review.md#修复复测)可在同一报告中对照。
 
 同步本地 dev 的 MCP 设置更新后，账户和 MCP 设置复用按需加载的连接选项模板。
+
+### 合并及服务器验收
+
+目标分支为 dev。通过 PR 运行仓库门禁，使用 botyun 原受管部署和 HTTPS IP 入口核对服务、登录与工作台访问。

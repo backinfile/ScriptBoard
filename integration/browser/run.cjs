@@ -37,7 +37,15 @@ fs.mkdirSync(snapshotRoot, { recursive: true });
 fs.rmSync(resultRoot, { recursive: true, force: true });
 fs.mkdirSync(resultRoot, { recursive: true });
 
-const build = spawnSync("go", ["build", "-buildvcs=false", "-o", fixtureBinary, "./integration/browser/fixture"], {
+// Exercise the release-only update form against the browser's intercepted POST.
+const fixtureBuildFlags = [
+  "-X scriptboard/internal/buildinfo.ReleaseBuildValue=true",
+  "-X scriptboard/internal/buildinfo.Version=0.0.1",
+  "-X scriptboard/internal/buildinfo.Tag=v0.0.1",
+  "-X scriptboard/internal/buildinfo.Commit=" + "0".repeat(40),
+  "-X scriptboard/internal/buildinfo.BuiltAt=2026-01-01T00:00:00Z",
+].join(" ");
+const build = spawnSync("go", ["build", "-buildvcs=false", "-ldflags", fixtureBuildFlags, "-o", fixtureBinary, "./integration/browser/fixture"], {
   cwd: repositoryRoot,
   encoding: "utf8",
 });

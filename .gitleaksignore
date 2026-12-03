@@ -13,3 +13,5 @@ a4cc591410b15deac7e5a140e572c11a2bed503b:internal/app/website_monitoring_test.go
 2243785bb63181117258c023e920f371647ce269:internal/secretredaction/redaction_test.go:private-key:28
 # Browser fixture login is only used by the loopback test server.
 8d3ceeabab45c7c8e7a8186ad2438e7782f338fe:integration/browser/fixture/main.go:generic-api-key:18
+# Reviewed the unmodified @xterm/xterm 5.5.0 browser bundle against the published npm package.
+8cc60de0e0a3f91674ba7e18340b2c256fc75aab:internal/web/ui/assets/vendor/xterm/xterm.js:generic-api-key:1
