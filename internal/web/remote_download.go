@@ -56,24 +56,7 @@ func (a *App) workspaceDownload(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			_, _ = a.workspaceCall(clean, current, rw.Request{Action: "file.cancel", ID: key})
 		}()
-		var offset int64
-		for {
-			b, e = a.workspaceCall(ctx, current, rw.Request{Action: "file.read", ID: key, Offset: offset})
-			if e != nil {
-				return e
-			}
-			var chunk rw.Output
-			if e = json.Unmarshal(b, &chunk); e != nil {
-				return e
-			}
-			if _, e = out.Write(chunk.Data); e != nil {
-				return e
-			}
-			if chunk.Ended {
-				return nil
-			}
-			offset = chunk.Next
-		}
+		return a.transferFile(ctx, current, rw.Request{Action: "download", ID: key}, nil, out, nil)
 	}
 	label := path.Base(name)
 	if label == "." || label == "/" {

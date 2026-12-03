@@ -24,6 +24,7 @@ type Entry struct {
 }
 type transfer struct {
 	upload                        bool
+	streamIncomplete              bool
 	mu                            sync.Mutex
 	commit                        *sync.Mutex
 	host                          string
@@ -42,7 +43,13 @@ func (t *transfer) cleanup() {
 		t.file = nil
 	}
 	if t.temp != "" {
-		_ = t.client.Remove(t.temp)
+		if err := t.client.Remove(t.temp); err != nil && !os.IsNotExist(err) {
+			// Cancellation closes the SFTP subsystem. Remove its temporary file over the same SSH connection.
+			if cleanup, openErr := sftp.NewClient(t.conn.Client); openErr == nil {
+				_ = cleanup.Remove(t.temp)
+				cleanup.Close()
+			}
+		}
 		t.temp = ""
 	}
 	t.client.Close()
@@ -121,6 +128,9 @@ func (s *Service) fileAction(ctx context.Context, user string, r Request) (any, 
 			return t.offset, e
 		}
 		defer finish()
+		if t.streamIncomplete {
+			return nil, errors.New("incomplete file stream")
+		}
 		if err := t.file.Close(); err != nil {
 			return nil, err
 		}
@@ -148,6 +158,10 @@ func (s *Service) fileAction(ctx context.Context, user string, r Request) (any, 
 			e = t.client.PosixRename(t.temp, t.target)
 		} else if os.IsNotExist(e) {
 			e = t.client.Rename(t.temp, t.target)
+		}
+		if errors.Is(e, sftp.ErrSSHFxConnectionLost) {
+			// A disconnect after rename can hide a successful commit from the editor.
+			return nil, ErrCommitUnknown
 		}
 		if e == nil {
 			t.temp = ""

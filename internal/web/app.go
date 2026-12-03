@@ -112,7 +112,8 @@ const unauthenticatedFormReadTimeout = 15 * time.Second
 const boundedFormReadTimeout = 30 * time.Second
 
 // The source files used to generate the CSS and JS bundles are only needed by tests.
-//go:embed ui/templates/* ui/assets/vendor ui/assets/workflow* ui/assets/remote-*.js ui/assets/dashboard-config-format.md
+//
+//go:embed ui/templates/* ui/assets/workflow-ai-guide.md ui/assets/workflow-runner.py ui/assets/dashboard-config-format.md
 var runtimeFiles embed.FS
 
 func mustWebAsset(path string) string {
@@ -135,18 +136,33 @@ func mustWebTemplate(name string) pageTemplate {
 	return pageTemplate{load: sync.OnceValue(func() *template.Template { return parseWebTemplate(name) })}
 }
 
+var sharedTemplateReference = regexp.MustCompile(`{{-?\s*template\s+"([^"]+)"`)
+var sharedTemplateFiles = map[string]string{
+	"settings-navigation": "settings-navigation", "settings-heading": "settings-navigation",
+	"deferred-loading": "deferred-region", "database-header": "database-shared", "database-connection-rail": "database-shared",
+}
+
 func parseWebTemplate(name string) *template.Template {
 	path := "ui/templates/" + name + ".html"
-	databaseShared := ""
-	if name == "mysql-databases" || name == "redis-databases" {
-		databaseShared = mustWebAsset("ui/templates/database-shared.html")
+	body := mustWebAsset(path)
+	page := template.Must(template.New(name).Funcs(webTemplateFunctions()).Parse(body))
+	// Load shared definitions reached from the page or another shared fragment.
+	pending := []string{body}
+	for len(pending) > 0 {
+		source := pending[0]
+		pending = pending[1:]
+		for _, match := range sharedTemplateReference.FindAllStringSubmatch(source, -1) {
+			ref := match[1]
+			file := sharedTemplateFiles[ref]
+			if file == "" || page.Lookup(ref) != nil {
+				continue
+			}
+			fragment := mustWebAsset("ui/templates/" + file + ".html")
+			template.Must(page.New(file + "-fragment").Parse(fragment))
+			pending = append(pending, fragment)
+		}
 	}
-	return template.Must(template.New(name).Funcs(webTemplateFunctions()).Parse(
-		mustWebAsset("ui/templates/deferred-region.html") +
-			mustWebAsset("ui/templates/settings-navigation.html") +
-			databaseShared +
-			mustWebAsset(path),
-	))
+	return page
 }
 
 func webTemplateFunctions() template.FuncMap {
@@ -2047,6 +2063,16 @@ func (w *pageResponseWriter) WriteHeader(status int) {
 	if !w.buffering {
 		w.ResponseWriter.WriteHeader(status)
 	}
+}
+
+func (w *pageResponseWriter) WriteString(value string) (int, error) {
+	if !w.committed {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.buffering {
+		return w.body.WriteString(value)
+	}
+	return io.WriteString(w.ResponseWriter, value)
 }
 
 func (w *pageResponseWriter) Write(value []byte) (int, error) {

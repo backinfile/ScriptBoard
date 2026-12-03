@@ -41,26 +41,27 @@ type Catalog struct {
 	Preferences map[string]string
 }
 type Service struct {
-	Notify   func(hostID, state string)
-	poolMu   sync.Mutex
-	pool     map[string]*pooled
-	Writes   WriteGate
-	db       *sql.DB
-	vault    *secretstore.Store
-	mu       sync.Mutex
-	edit     sync.Mutex
-	sessions map[string]*terminal
-	running  map[string]*forward
-	files    map[string]*transfer
-	samples  map[string]*monitorState
-	life     context.Context
-	start    sync.Once
-	cancel   context.CancelFunc
+	Notify          func(hostID, state string)
+	poolMu          sync.Mutex
+	pool            map[string]*pooled
+	Writes          WriteGate
+	db              *sql.DB
+	vault           *secretstore.Store
+	mu              sync.Mutex
+	edit            sync.Mutex
+	sessions        map[string]*terminal
+	running         map[string]*forward
+	files           map[string]*transfer
+	monitorInstance string
+	samples         map[string]*monitorState
+	life            context.Context
+	start           sync.Once
+	cancel          context.CancelFunc
 }
 
 func New(db *sql.DB, vault *secretstore.Store) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{db: db, vault: vault, sessions: make(map[string]*terminal), running: make(map[string]*forward), files: make(map[string]*transfer), samples: make(map[string]*monitorState), life: ctx, cancel: cancel}
+	s := &Service{monitorInstance: id(), db: db, vault: vault, sessions: make(map[string]*terminal), running: make(map[string]*forward), files: make(map[string]*transfer), samples: make(map[string]*monitorState), life: ctx, cancel: cancel}
 
 	return s
 }

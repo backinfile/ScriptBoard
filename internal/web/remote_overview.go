@@ -13,7 +13,7 @@ type remoteNode struct {
 
 func (a *App) remoteOverview(w http.ResponseWriter, r *http.Request) {
 	user := r.Context().Value(sessionContextKey).(session)
-	b, e := a.workspaceCall(r.Context(), user, rw.Request{Action: "monitor.get"})
+	b, e := a.workspaceCall(r.Context(), user, rw.Request{Action: "monitor.summary"})
 	if e != nil {
 		http.Error(w, e.Error(), 503)
 		return

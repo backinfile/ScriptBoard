@@ -35,3 +35,39 @@ var highlightDOSJS string
 
 //go:embed ui/assets/favicon.ico
 var scriptboardFaviconICO string
+
+//go:embed ui/assets/workflow-layout-worker.js
+var workflowWorkerJS string
+
+//go:embed ui/assets/workflow.js
+var workflowClientJS string
+
+//go:embed ui/assets/workflow.css
+var workflowCSS string
+
+//go:embed ui/assets/vendor/elk-0.12.0.js
+var elkJS string
+
+//go:embed ui/assets/vendor/xterm/xterm.js
+var xtermJS string
+
+//go:embed ui/assets/vendor/xterm/xterm.css
+var xtermCSS string
+
+//go:embed ui/assets/vendor/xterm/addon-fit.js
+var fitJS string
+
+//go:embed ui/assets/vendor/xterm/addon-search.js
+var searchJS string
+
+//go:embed ui/assets/remote-terminals.js
+var remoteTerminalsJS string
+
+//go:embed ui/assets/remote-files.js
+var remoteFilesJS string
+
+//go:embed ui/assets/remote-services.js
+var remoteServicesJS string
+
+//go:embed ui/assets/remote-workspace.js
+var remoteWorkspaceJS string

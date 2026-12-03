@@ -18,6 +18,7 @@ type Request struct {
 	Data                                               []byte
 	Offset                                             int64
 	Cols, Rows                                         int
+	Cursors                                            map[string]MonitorCursor `json:",omitempty"`
 	Replace                                            bool
 }
 
@@ -76,7 +77,7 @@ func (s *Service) Do(ctx context.Context, owner string, r Request) (any, error) 
 			s.stopRule(r.ID)
 		}
 		return nil, e
-	case "monitor.get", "monitor.options", "monitor.detail", "monitor.control":
+	case "monitor.summary", "monitor.index", "monitor.delta", "monitor.config", "monitor.configure", "monitor.get", "monitor.options", "monitor.detail", "monitor.control":
 		return s.monitor(ctx, r)
 	case "db.list", "db.link", "db.save", "db.delete", "db.query", "db.objects":
 		return s.database(ctx, r)

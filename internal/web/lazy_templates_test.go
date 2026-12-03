@@ -2,7 +2,9 @@ package web
 
 import (
 	"embed"
+	"errors"
 	"html/template"
+	"io"
 	"path"
 	"strings"
 	"sync"
@@ -24,7 +26,13 @@ func TestAllPageTemplatesParse(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			if page := parseWebTemplate(name); page.Lookup(name) == nil {
+			page := parseWebTemplate(name)
+			// Contextual escaping resolves every reachable reference before evaluating page data.
+			var escapeErr *template.Error
+			if err := page.Execute(io.Discard, nil); errors.As(err, &escapeErr) {
+				t.Fatal(err)
+			}
+			if page.Lookup(name) == nil {
 				t.Fatal("missing page template")
 			}
 		})

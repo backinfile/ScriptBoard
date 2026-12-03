@@ -29,6 +29,12 @@ func (c *Client) Workspace(ctx context.Context, token string, r remoteworkspace.
 		return nil, e
 	}
 	result, e := c.call(ctx, w)
+	if r.Action == "file.commit" && e != nil && result.Status == "" {
+		return nil, fmt.Errorf("%w: %v", remoteworkspace.ErrCommitUnknown, e)
+	}
+	if result.ErrorCode == "commit_unknown" {
+		return nil, remoteworkspace.ErrCommitUnknown
+	}
 	if result.ErrorCode == "file_changed" {
 		return nil, remoteworkspace.ErrFileChanged
 	}
@@ -79,7 +85,9 @@ func (s *Server) handleWorkspace(conn net.Conn, w wireRequest) {
 	defer cancel()
 	fail := func(err error) {
 		code := "workspace_failed"
-		if errors.Is(err, remoteworkspace.ErrFileChanged) {
+		if errors.Is(err, remoteworkspace.ErrCommitUnknown) {
+			code = "commit_unknown"
+		} else if errors.Is(err, remoteworkspace.ErrFileChanged) {
 			code = "file_changed"
 		}
 		writeWireResponse(conn, wireResponse{Status: statusError, Message: redactedErrorCause(err), ErrorCode: code})
@@ -98,6 +106,10 @@ func (s *Server) handleWorkspace(conn net.Conn, w wireRequest) {
 	}
 	if s.workspace == nil {
 		fail(errors.New("workspace not available"))
+		return
+	}
+	if w.Operation == workspaceFileOperation {
+		s.serveFileStream(conn, actor.UserID, *w.Workspace)
 		return
 	}
 	if w.Operation == workspaceStream {

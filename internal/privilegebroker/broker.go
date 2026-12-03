@@ -625,7 +625,7 @@ func (server *Server) handle(connection net.Conn) {
 		writeWireResponse(connection, wireResponse{Status: statusError, ErrorCode: "request_invalid", Message: err.Error()})
 		return
 	}
-	if request.Operation == workspaceOperation || request.Operation == workspaceStream {
+	if isWorkspaceOperation(request.Operation) {
 		_ = connection.SetDeadline(time.Now().Add(45 * time.Second))
 		server.handleWorkspace(connection, request)
 		return
@@ -1317,8 +1317,8 @@ func validateWireRequest(request wireRequest) error {
 	if request.Version != ProtocolVersion || !requestIDPattern.MatchString(request.RequestID) {
 		return errors.New("version or request ID is invalid")
 	}
-	if request.Workspace != nil || request.Operation == workspaceOperation || request.Operation == workspaceStream {
-		if (request.Operation != workspaceOperation && request.Operation != workspaceStream) || request.Workspace == nil || !validCredentialSessionToken(request.SessionToken) {
+	if request.Workspace != nil || isWorkspaceOperation(request.Operation) {
+		if !isWorkspaceOperation(request.Operation) || request.Workspace == nil || !validCredentialSessionToken(request.SessionToken) {
 			return errors.New("invalid workspace request")
 		}
 		return nil

@@ -27,12 +27,15 @@ type Metric struct {
 	Error             string
 }
 type monitorState struct {
-	Options  MonitorOptions
-	History  []Metric
-	Failures int
-	Alert    string
-	Busy     bool
-	Next     time.Time
+	Options        MonitorOptions
+	History        []Metric
+	head           int
+	sequence       uint64
+	configRevision uint64
+	Failures       int
+	Alert          string
+	Busy           bool
+	Next           time.Time
 }
 type MonitorView struct {
 	Options MonitorOptions
@@ -117,10 +120,7 @@ func (s *Service) sample(ctx context.Context, h Host) {
 	}
 	old := v.Alert
 	v.Busy = false
-	v.History = append(v.History, m)
-	if len(v.History) > 240 {
-		v.History = append([]Metric(nil), v.History[len(v.History)-240:]...)
-	}
+	v.appendSample(m)
 	abnormal := m.Error != "" || v.Options.CPU > 0 && m.CPU >= v.Options.CPU || v.Options.Memory > 0 && m.Memory >= v.Options.Memory
 	if abnormal {
 		v.Failures++
@@ -150,7 +150,10 @@ func (s *Service) sample(ctx context.Context, h Host) {
 	}
 }
 func (s *Service) monitor(ctx context.Context, r Request) (any, error) {
-	if r.Action == "monitor.options" {
+	if r.Action == "monitor.index" {
+		return s.monitorIndex(ctx, r.Version)
+	}
+	if r.Action == "monitor.options" || r.Action == "monitor.configure" {
 		if _, e := s.host(ctx, r.HostID); e != nil {
 			return nil, e
 		}
@@ -163,6 +166,7 @@ func (s *Service) monitor(ctx context.Context, r Request) (any, error) {
 			s.samples[r.HostID] = &monitorState{}
 		}
 		s.samples[r.HostID].Options = r.Monitor
+		s.samples[r.HostID].configRevision++
 		s.samples[r.HostID].Next = time.Time{}
 		s.mu.Unlock()
 	}
@@ -195,9 +199,26 @@ func (s *Service) monitor(ctx context.Context, r Request) (any, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	switch r.Action {
+	case "monitor.config", "monitor.configure":
+		if v := s.samples[r.HostID]; v != nil {
+			return v.Options, nil
+		}
+		return nil, nil
+	case "monitor.delta":
+		return s.monitorDeltaLocked(r)
+	}
 	result := map[string]MonitorView{}
 	for key, v := range s.samples {
-		result[key] = MonitorView{v.Options, append([]Metric(nil), v.History...), v.Alert}
+		n := len(v.History)
+		if r.Action == "monitor.summary" {
+			if !v.Options.Enabled {
+				continue
+			}
+			result[key] = MonitorView{v.Options, chartSamples(v, min(n, 1)), v.Alert}
+			continue
+		}
+		result[key] = MonitorView{v.Options, v.tail(n), v.Alert}
 	}
 	return result, nil
 }
@@ -251,7 +272,10 @@ func (s *Service) maintain(ctx context.Context) {
 			}
 			s.mu.Unlock()
 			for _, t := range stale {
-				t.mu.Lock()
+				// An active stream owns this handle. Keep sampling other hosts while it runs.
+				if !t.mu.TryLock() {
+					continue
+				}
 				expired := now.Sub(t.last) > 10*time.Minute
 				if expired {
 					t.cleanup()

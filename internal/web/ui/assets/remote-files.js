@@ -7,12 +7,6 @@ export async function fileBrowser(ui, hostID, generation) {
   const panes = [];
   const active = () => state.generation === generation && state.alive;
   const join = (a, b) => a.replace(/\/$/, "") + "/" + b;
-  const base64 = (bytes) => {
-    let s = "";
-    for (let i = 0; i < bytes.length; i += 8192)
-      s += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    return btoa(s);
-  };
   const bytes = (s) => Uint8Array.from(atob(s || ""), (c) => c.charCodeAt(0));
   async function refreshDirectory(host, path) {
     if (!active()) return;
@@ -40,6 +34,16 @@ export async function fileBrowser(ui, hostID, generation) {
           progress.value = n;
         });
       } catch (e) {
+        if (e.code === "commit_unknown") {
+          line.replaceChildren(
+            label,
+            el("span", e.message),
+            button(t("刷新目录", "Refresh directory"), () =>
+              refreshDirectory(host, dir),
+            ),
+          );
+          return;
+        }
         const conflict = review && e.code === "file_changed";
         line.replaceChildren(
           label,
@@ -87,17 +91,7 @@ export async function fileBrowser(ui, hostID, generation) {
     );
     let done = false;
     try {
-      for (let offset = 0; offset < blob.size; ) {
-        const data = new Uint8Array(
-          await blob.slice(offset, offset + 98304).arrayBuffer(),
-        );
-        offset = await api(
-          "file.chunk",
-          { ID: key, Offset: offset, Data: base64(data) },
-          signal,
-        );
-        report(offset, blob.size);
-      }
+      await sendBlob(key, blob, signal, report);
       // Ask before overwriting. The version hash also protects text edits.
       const parent = path.slice(0, path.lastIndexOf("/")) || "/";
       const dest = await api(
@@ -117,38 +111,106 @@ export async function fileBrowser(ui, hostID, generation) {
         ))
       )
         throw Error(t("已取消", "Cancelled"));
-      await api(
-        "file.commit",
-        { ID: key, Replace: exists || !!version },
-        signal,
-      );
+      await commit(key, exists || !!version, signal, host, path, blob);
       done = true;
     } finally {
       if (!done) await api("file.cancel", { ID: key }).catch(() => {});
     }
   }
-  async function receive(host, entry, signal, chunk, report) {
-    const key = await api(
-      "file.open",
-      { HostID: host, Path: entry.Path },
-      signal,
-    );
+  function sendBlob(key, blob, signal, report) {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const xhr = new XMLHttpRequest();
+      const cancel = () => xhr.abort();
+      xhr.open("POST", "/remote/upload/" + encodeURIComponent(key));
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      xhr.setRequestHeader("X-CSRF-Token", ui.root.dataset.csrf);
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (e) => report(e.loaded, blob.size);
+      xhr.onload = () =>
+        xhr.status === 204
+          ? resolve()
+          : reject(
+              Error(
+                xhr.response?.error?.message ||
+                  xhr.statusText ||
+                  t("上传失败", "Upload failed"),
+              ),
+            );
+      xhr.onerror = () =>
+        reject(Error(t("上传连接中断", "Upload connection lost")));
+      xhr.onabort = () => reject(new DOMException("Cancelled", "AbortError"));
+      xhr.onloadend = () => signal.removeEventListener("abort", cancel);
+      signal.addEventListener("abort", cancel, { once: true });
+      xhr.send(blob);
+    });
+  }
+  async function commit(key, replace, signal, host, path, blob) {
+    signal.throwIfAborted();
     try {
-      let offset = 0;
-      while (true) {
-        const part = await api(
-          "file.read",
-          { ID: key, Offset: offset },
-          signal,
-        );
-        const b = bytes(part.Data);
-        if (b.length) await chunk(b, offset);
-        offset = part.Next;
-        report(offset, entry.Size);
-        if (part.Ended) break;
+      await api("file.commit", { ID: key, Replace: replace }, signal);
+    } catch (e) {
+      if (e.code && e.code !== "commit_unknown") throw e;
+      // A lost reply can follow a successful rename. Verify a small file before offering another write.
+      if (blob && blob.size <= 2 * 1024 * 1024) {
+        try {
+          const result = await api("file.text", { HostID: host, Path: path });
+          const actual = bytes(result.Data),
+            expected = new Uint8Array(await blob.arrayBuffer());
+          if (
+            actual.length === expected.length &&
+            actual.every((v, i) => v === expected[i])
+          )
+            return;
+        } catch {}
       }
+      throw Object.assign(
+        Error(
+          t(
+            "提交结果待确认，请检查目标文件",
+            "Check the destination to confirm the result",
+          ),
+        ),
+        { code: "commit_unknown" },
+      );
+    }
+  }
+  async function copyData(source, target, size, signal, report) {
+    const res = await fetch("/remote/copy", {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": ui.root.dataset.csrf,
+      },
+      body: JSON.stringify({ Source: source, Target: target, Size: size }),
+    });
+    if (
+      !res.ok ||
+      !res.headers.get("content-type")?.includes("application/x-ndjson")
+    )
+      throw Error(res.statusText || t("复制失败", "Copy failed"));
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "",
+      complete = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        pending += value;
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        for (const line of lines) {
+          const status = JSON.parse(line);
+          if (status.Error) throw Error(status.Error);
+          report(status.Bytes, size);
+          complete = status.Done;
+        }
+      }
+      if (pending || !complete)
+        throw Error(t("复制连接中断", "Copy connection lost"));
     } finally {
-      await api("file.cancel", { ID: key }).catch(() => {});
+      await reader.cancel().catch(() => {});
     }
   }
   async function copy(source, entry, target, dir, signal, report) {
@@ -184,19 +246,17 @@ export async function fileBrowser(ui, hostID, generation) {
       signal,
     );
     try {
-      await receive(
-        source,
-        entry,
+      const read = await api(
+        "file.open",
+        { HostID: source, Path: entry.Path },
         signal,
-        (b, offset) =>
-          api(
-            "file.chunk",
-            { ID: key, Offset: offset, Data: base64(b) },
-            signal,
-          ),
-        report,
       );
-      await api("file.commit", { ID: key, Replace: existing }, signal);
+      try {
+        await copyData(read, key, entry.Size, signal, report);
+      } finally {
+        await api("file.cancel", { ID: read }).catch(() => {});
+      }
+      await commit(key, existing, signal, target, path);
     } finally {
       await api("file.cancel", { ID: key }).catch(() => {});
     }

@@ -219,14 +219,18 @@ export function monitor(ui, generation) {
     pollStatus = el("small");
   content.append(controls, pollStatus, list, details);
   let latest = {};
+  let members = [],
+    instance = "",
+    version = "",
+    refresh = Promise.resolve();
   const alerts = new Map();
   const cleanups = [];
   async function options() {
     const h = host();
     if (!h) return;
-    const snapshot = await api("monitor.get");
+    const config = await api("monitor.config", { HostID: h.ID });
     if (closed || host()?.ID !== h.ID) return;
-    const opt = snapshot[h.ID]?.Options || {};
+    const opt = config || {};
     const wasMuted = opt.MutedUntil > Math.floor(Date.now() / 1000);
     const v = await dialog(
       h.Name,
@@ -247,7 +251,7 @@ export function monitor(ui, generation) {
       },
     );
     if (!v) return;
-    await api("monitor.options", {
+    await api("monitor.configure", {
       HostID: h.ID,
       Monitor: {
         ...v,
@@ -353,7 +357,7 @@ export function monitor(ui, generation) {
     const comparison = [];
     const names = [];
     syncNotifications();
-    for (const h of state.catalog.Hosts) {
+    for (const h of members) {
       const v = latest[h.ID];
       if (!v?.Options.Enabled) continue;
       const history = v.History || [],
@@ -415,13 +419,58 @@ export function monitor(ui, generation) {
         chart(el, comparison, names),
       );
   }
-  async function update() {
-    const data = await api("monitor.get");
-    if (!closed && state.generation === generation) {
-      latest = data;
-      pollStatus.textContent = "";
-      paint();
+  async function syncMonitor() {
+    if (closed) return;
+    const index = await api("monitor.index", { Version: version });
+    if (closed || state.generation !== generation) return;
+    pollStatus.textContent = "";
+    if (!index.Changed) return;
+    const list = index.Members || [];
+    const previous = instance === index.Instance ? latest : {};
+    const next = {};
+    const changed = [];
+    for (const member of list) {
+      const old = previous[member.ID];
+      if (
+        old &&
+        old.Sequence === member.Sequence &&
+        old.Config === member.Config
+      )
+        next[member.ID] = old;
+      else changed.push(member.ID);
     }
+    for (let i = 0; i < changed.length; i += 4) {
+      const cursors = {};
+      for (const key of changed.slice(i, i + 4)) {
+        const old = previous[key];
+        cursors[key] = {
+          Sequence: old?.Sequence || 0,
+          Config: old?.Config || 0,
+        };
+      }
+      const delta = await api("monitor.delta", {
+        Version: instance,
+        Cursors: cursors,
+      });
+      if (closed || state.generation !== generation) return;
+      for (const [key, change] of Object.entries(delta)) {
+        const kept = change.Reset ? [] : previous[key]?.History || [];
+        next[key] = {
+          ...change,
+          History: kept.concat(change.History || []).slice(-240),
+        };
+      }
+    }
+    for (const key of alerts.keys()) if (!next[key]) alerts.delete(key);
+    latest = next;
+    members = list;
+    version = index.Version;
+    instance = index.Instance;
+    paint();
+  }
+  function update() {
+    refresh = refresh.catch(() => {}).then(syncMonitor);
+    return refresh;
   }
   async function poll() {
     try {

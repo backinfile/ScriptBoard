@@ -29,18 +29,16 @@ func (a *App) routes() http.Handler {
 	mux.Handle("POST /workflow/start", a.requirePermission(identity.PermissionExecute, http.HandlerFunc(a.workflowStart)))
 	mux.Handle("POST /workflow/cancel", a.requirePermission(identity.PermissionExecute, http.HandlerFunc(a.workflowCancel)))
 	mux.Handle("POST /workflow/resolve", a.requirePermission(identity.PermissionManageExecution, http.HandlerFunc(a.workflowResolve)))
-	for _, asset := range []string{"workflow-layout-worker.js", "vendor/elk-0.12.0.js"} {
-		name := asset
-		route := strings.TrimPrefix(name, "vendor/")
+	for route, body := range map[string]string{"workflow-layout-worker.js": workflowWorkerJS, "elk-0.12.0.js": elkJS} {
 		mux.Public("GET /assets/"+route, func(w http.ResponseWriter, r *http.Request) {
-			serveWebAsset(w, r, "text/javascript; charset=utf-8", mustWebAsset("ui/assets/"+name))
+			serveWebAsset(w, r, "text/javascript; charset=utf-8", body)
 		})
 	}
 	mux.Public("GET /assets/workflow.js", func(w http.ResponseWriter, r *http.Request) {
-		serveWebAsset(w, r, "text/javascript; charset=utf-8", mustWebAsset("ui/assets/workflow.js"))
+		serveWebAsset(w, r, "text/javascript; charset=utf-8", workflowClientJS)
 	})
 	mux.Public("GET /assets/workflow.css", func(w http.ResponseWriter, r *http.Request) {
-		serveWebAsset(w, r, "text/css; charset=utf-8", mustWebAsset("ui/assets/workflow.css"))
+		serveWebAsset(w, r, "text/css; charset=utf-8", workflowCSS)
 	})
 	mux.Handle("GET /resources/git-projects", a.requirePermission(identity.PermissionReadFiles, http.HandlerFunc(a.gitProjectsPage)))
 	mux.Handle("GET /resources/git-projects/task", a.requirePermission(identity.PermissionReadFiles, http.HandlerFunc(a.gitProjectTask)))

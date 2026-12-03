@@ -22,21 +22,21 @@ func (a *App) workspaceRoutes(m *declaredRouteMux) {
 	}
 	m.Handle("GET /remote/overview", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.remoteOverview)))
 	m.Handle("GET /remote/download", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.workspaceDownload)))
+	m.Handle("POST /remote/upload/{id}", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.workspaceUpload)))
+	m.Handle("POST /remote/copy", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.workspaceCopy)))
 	m.Handle("POST /remote/api", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.workspaceAPI)))
 	m.Handle("POST /remote/database-config", a.requireStepUp(identity.PermissionManageDatabases, http.HandlerFunc(a.workspaceAPI)))
 	m.Handle("POST /remote/access", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.workspaceAccess)))
 	m.Handle("GET /remote/terminal", a.requirePermission(identity.PermissionManageOperations, http.HandlerFunc(a.workspaceTerminal)))
 	m.Public("GET /remote/client", a.workspaceClient)
-	for _, name := range []string{"xterm.js", "xterm.css", "addon-fit.js", "addon-search.js"} {
-		body := mustWebAsset("ui/assets/vendor/xterm/" + name)
+	for name, body := range map[string]string{"xterm.js": xtermJS, "xterm.css": xtermCSS, "addon-fit.js": fitJS, "addon-search.js": searchJS} {
 		mime := "text/javascript"
 		if strings.HasSuffix(name, ".css") {
 			mime = "text/css"
 		}
 		m.Public("GET /assets/remote/"+name, func(w http.ResponseWriter, r *http.Request) { serveWebAsset(w, r, mime, body) })
 	}
-	for _, name := range []string{"terminals", "files", "services"} {
-		body := mustWebAsset("ui/assets/remote-" + name + ".js")
+	for name, body := range map[string]string{"terminals": remoteTerminalsJS, "files": remoteFilesJS, "services": remoteServicesJS} {
 		m.Public("GET /assets/remote/"+name+".js", func(w http.ResponseWriter, r *http.Request) { serveWebAsset(w, r, "text/javascript", body) })
 	}
 	m.Public("GET /assets/remote/workspace.js", func(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +45,6 @@ func (a *App) workspaceRoutes(m *declaredRouteMux) {
 }
 
 var remoteWorkspaceTemplate = mustWebTemplate("remote-workspace")
-var remoteWorkspaceJS = mustWebAsset("ui/assets/remote-workspace.js")
 
 func (a *App) workspacePage(w http.ResponseWriter, r *http.Request) {
 	current := r.Context().Value(sessionContextKey).(session)
@@ -79,7 +78,9 @@ func (a *App) workspaceAPI(w http.ResponseWriter, r *http.Request) {
 	current := r.Context().Value(sessionContextKey).(session)
 	data, e := a.workspaceCall(r.Context(), current, v)
 	if e != nil {
-		if errors.Is(e, rw.ErrFileChanged) {
+		if errors.Is(e, rw.ErrCommitUnknown) {
+			writeApplicationJSONError(w, http.StatusBadGateway, "commit_unknown", e.Error())
+		} else if errors.Is(e, rw.ErrFileChanged) {
 			writeApplicationJSONError(w, http.StatusConflict, "file_changed", e.Error())
 		} else {
 			writeApplicationJSONError(w, http.StatusBadRequest, "workspace_failed", e.Error())
@@ -147,13 +148,16 @@ func (a *App) workspaceTerminal(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return
 		}
-		var out rw.Output
+		var out struct {
+			Offset, Next int64
+			Ended        bool
+		}
 		if json.Unmarshal(raw, &out) != nil {
 			return
 		}
-		if len(out.Data) > 0 || out.Ended || offset != out.Offset {
+		if out.Next > out.Offset || out.Ended || offset != out.Offset {
 			_ = ws.SetWriteDeadline(time.Now().Add(12 * time.Second))
-			if ws.WriteJSON(out) != nil {
+			if ws.WriteMessage(websocket.TextMessage, raw) != nil {
 				return
 			}
 		}
