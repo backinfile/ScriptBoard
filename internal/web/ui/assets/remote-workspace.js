@@ -9,6 +9,8 @@ export function mountWorkspace(root) {
   const query = new URLSearchParams(location.search);
   const page = root.dataset.view;
   const directory = page === "hosts" && !query.get("host");
+  const identitiesPage = directory && query.get("view") === "identities";
+  const monitorPage = page === "monitor";
   const rulesPage = page === "forwards";
   const state = {
     catalog: { Hosts: [], Identities: [], Rules: [], Preferences: {} },
@@ -299,7 +301,7 @@ export function mountWorkspace(root) {
     t("搜索主机、分组、标签", "Search hosts, groups and tags"),
   );
   let filter = "all";
-  if (!rulesPage) {
+  if (!rulesPage && !monitorPage && !identitiesPage) {
     const scopeLabel = t("筛选主机", "Filter hosts");
     get(".rw-filter").append(
       search,
@@ -437,47 +439,134 @@ export function mountWorkspace(root) {
     );
     return b;
   }
-  async function identity() {
-    let selected;
-    if (state.catalog.Identities.length) {
-      const pick = await dialog(t("SSH 身份", "SSH identities"), [
+  async function credentials(item) {
+    const password = t("密码", "Password"),
+      key = t("私钥", "Private key");
+    const title = item
+      ? t("更换凭据", "Replace credentials") + " · " + item.Name
+      : t("新建身份", "New identity");
+    const changed = await dialog(
+      title,
+      [
+        ...(item
+          ? []
+          : [["Name", t("名称", "Name"), "text", { required: true }]]),
         [
-          "id",
-          t("身份", "Identity"),
+          "method",
+          t("认证方式", "Authentication"),
           [
-            ["", t("新建", "New")],
-            ...state.catalog.Identities.map((i) => [i.ID, i.Name]),
+            ["key", key],
+            ["password", password],
+            ["both", t("私钥和密码", "Private key and password")],
           ],
         ],
-        ["remove", t("删除所选身份", "Delete selected identity"), "checkbox"],
-      ]);
-      if (!pick) return;
-      selected = state.catalog.Identities.find((i) => i.ID === pick.id);
-      if (pick.remove && selected) {
-        await api("identity.delete", { ID: selected.ID });
-        await refresh();
-        return;
-      }
-    }
-    const data = await dialog(
-      t("SSH 身份", "SSH identity"),
-      [
-        ["Name", t("名称", "Name"), "text", { required: true }],
-        ["Password", t("密码", "Password"), "password"],
-        ["PrivateKey", t("私钥", "Private key"), "area"],
-        ["Passphrase", t("私钥口令", "Passphrase"), "password"],
+        ["PrivateKey", key, "area"],
+        ["Passphrase", t("私钥口令", "Key passphrase"), "password"],
+        ["Password", password, "password"],
       ],
-      selected || {},
-      selected ? t("更新凭据", "Update credentials") : t("保存", "Save"),
+      { method: "key" },
+      item ? t("更换凭据", "Replace credentials") : t("创建", "Create"),
       {
-        submit: (draft) =>
-          api("identity.save", {
-            Identity: { ID: selected?.ID || "", Name: draft.Name },
-            Credential: draft,
-          }),
+        configure(form) {
+          const method = form.elements.method.value;
+          for (const name of ["PrivateKey", "Passphrase", "Password"]) {
+            const field = form.elements[name];
+            field.disabled =
+              name === "Password" ? method === "key" : method === "password";
+            field.closest("label").hidden = field.disabled;
+            field.required = !field.disabled && name !== "Passphrase";
+            field.autocomplete = "new-password";
+            field.spellcheck = false;
+          }
+        },
+        submit(v) {
+          return api(item ? "identity.replace" : "identity.save", {
+            Identity: item ? { ID: item.ID } : { Name: v.Name },
+            Credential: {
+              PrivateKey: v.method === "password" ? "" : v.PrivateKey,
+              Passphrase: v.method === "password" ? "" : v.Passphrase,
+              Password: v.method === "key" ? "" : v.Password,
+            },
+          });
+        },
       },
     );
-    if (data) await refresh();
+    if (changed) await refresh();
+  }
+  async function renameIdentity(item) {
+    const changed = await dialog(
+      t("重命名", "Rename") + " · " + item.Name,
+      [["Name", t("名称", "Name"), "text", { required: true }]],
+      item,
+      t("保存", "Save"),
+      {
+        submit: ({ Name }) =>
+          api("identity.rename", { Identity: { ID: item.ID, Name } }),
+      },
+    );
+    if (changed) await refresh();
+  }
+  async function removeIdentity(item) {
+    if (
+      await dialog(
+        t("删除身份", "Delete identity") + " · " + item.Name,
+        [],
+        {},
+        t("删除", "Delete"),
+        { submit: () => api("identity.delete", { ID: item.ID }) },
+      )
+    )
+      await refresh();
+  }
+  function listIdentities() {
+    const identities = state.catalog.Identities;
+    if (!identities.length)
+      content.append(
+        empty(t("尚无 SSH 身份", "No SSH identities"), "key-round"),
+      );
+    for (const item of identities) {
+      const hosts = state.catalog.Hosts.filter((h) => h.Identity === item.ID);
+      const row = el("article", undefined, "rw-inventory-row");
+      const title = el("div", undefined, "rw-inventory-name");
+      title.append(icon("key-round"), el("strong", item.Name));
+      const usage = el("div", undefined, "rw-endpoint");
+      usage.append(
+        el(
+          "small",
+          hosts.length
+            ? t("关联主机", "Linked hosts")
+            : t("尚未关联主机", "No linked hosts"),
+          "rw-dim",
+        ),
+      );
+      if (hosts.length)
+        usage.append(el("span", hosts.map((h) => h.Name).join(" · ")));
+      const actions = el("div", undefined, "rw-row-actions");
+      const remove = button(t("删除", "Delete"), () => removeIdentity(item));
+      remove.disabled = hosts.length > 0;
+      if (remove.disabled)
+        remove.title = t(
+          "请先在关联主机中更换身份",
+          "Change the identity on the linked hosts first",
+        );
+      actions.append(
+        actionButton(
+          t("重命名", "Rename"),
+          () => renameIdentity(item),
+          "pencil",
+          "button button--quiet",
+        ),
+        actionButton(
+          t("更换凭据", "Replace credentials"),
+          () => credentials(item),
+          "key-round",
+          "button button--quiet",
+        ),
+        menu(item.Name + " · " + t("更多操作", "More actions"), [remove]),
+      );
+      row.append(title, usage, actions);
+      content.append(row);
+    }
   }
   async function edit(h = {}, copy = false) {
     const values = await dialog(
@@ -619,7 +708,34 @@ export function mountWorkspace(root) {
     }
   }
   const global = get("[data-global]");
-  if (directory)
+  if (directory) {
+    const tabs = el("nav", undefined, "mtabs");
+    tabs.setAttribute("aria-label", t("主机管理", "Hosts"));
+    for (const [label, url, glyph, current] of [
+      [t("SSH 主机", "SSH hosts"), "/remote/hosts", "server", !identitiesPage],
+      [
+        t("SSH 身份", "SSH identities"),
+        "/remote/hosts?view=identities",
+        "key-round",
+        identitiesPage,
+      ],
+    ]) {
+      const a = link(label, url, glyph, "");
+      if (current) a.setAttribute("aria-current", "page");
+      tabs.append(a);
+    }
+    get(".rw-layout").before(tabs);
+  }
+  if (identitiesPage)
+    global.append(
+      actionButton(
+        t("新建身份", "New identity"),
+        () => credentials(),
+        "plus",
+        "button button--primary",
+      ),
+    );
+  else if (directory)
     global.append(
       actionButton(
         t("导入 OpenSSH", "Import OpenSSH"),
@@ -638,7 +754,6 @@ export function mountWorkspace(root) {
         "download",
         "button button--quiet",
       ),
-      actionButton(t("SSH 身份", "SSH identities"), identity, "key-round"),
       actionButton(
         t("新建主机", "New host"),
         () => edit(),
@@ -657,27 +772,36 @@ export function mountWorkspace(root) {
     cleanupView = () => {};
     state.generation++;
     content.replaceChildren();
-    root.dataset.surface = directory
-      ? "directory"
-      : rulesPage
-        ? "rules"
-        : "desk";
-    get(".rw-index").hidden = rulesPage;
-    get(".rw-desk").hidden = directory;
+    const standalone = rulesPage || monitorPage || identitiesPage;
+    root.dataset.surface = identitiesPage
+      ? "identities"
+      : monitorPage
+        ? "monitor"
+        : rulesPage
+          ? "rules"
+          : directory
+            ? "directory"
+            : "desk";
+    get(".rw-index").hidden = standalone;
+    get(".rw-desk").hidden = directory && !identitiesPage;
     const count = get("[data-rw-count]");
-    if (directory)
+    if (identitiesPage)
+      count.textContent =
+        state.catalog.Identities.length + t(" 个身份", " identities");
+    else if (directory)
       count.textContent =
         state.catalog.Hosts.length +
         t(" 台主机", state.catalog.Hosts.length === 1 ? " host" : " hosts");
-    if (!rulesPage) list();
-    if (directory || rulesPage) {
+    if (!standalone) list();
+    if (directory || standalone) {
       desk.show(false);
       get(".rw-head").hidden = true;
       get(".rw-nav").hidden = true;
       if (rulesPage) {
         global.replaceChildren();
         cleanupView = connections(ui, state.generation);
-      }
+      } else if (monitorPage) cleanupView = monitor(ui, state.generation);
+      else if (identitiesPage) listIdentities();
       window.ScriptBoardRenderIcons?.(root);
       return;
     }
@@ -727,7 +851,6 @@ export function mountWorkspace(root) {
     if (state.tab === "files" && h && !h.Disabled)
       fileBrowser(ui, h.ID, v).catch(reportLoadError);
     if (state.tab === "database") databases(ui, v).catch(reportLoadError);
-    if (state.tab === "monitor") cleanupView = monitor(ui, v);
     if (state.tab === "terminal" && h && !h.Disabled) desk.toolbar();
     if (page === "hosts" && h?.Disabled)
       content.append(empty(t("主机已停用", "Host disabled"), "server"));
@@ -744,13 +867,13 @@ export function mountWorkspace(root) {
       window.ScriptBoardRenderIcons?.(root);
       return;
     }
-    if (!host()) state.host = saved("selected-host", "");
-    if (!host()) state.host = state.catalog.Hosts[0]?.ID || "";
+    if (!monitorPage && !host()) state.host = saved("selected-host", "");
+    if (!monitorPage && !host()) state.host = state.catalog.Hosts[0]?.ID || "";
     render();
   }
   handle(async () => {
     await refresh();
-    if (directory && query.get("new") === "1") {
+    if (directory && !identitiesPage && query.get("new") === "1") {
       const url = new URL(location.href);
       url.searchParams.delete("new");
       history.replaceState(history.state, "", url);

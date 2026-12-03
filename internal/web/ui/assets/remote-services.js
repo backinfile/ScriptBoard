@@ -349,7 +349,7 @@ export function connections(ui, generation) {
     clearTimeout(timer);
   };
 }
-function chart(el, series, labels) {
+function chart(el, series, labels, times) {
   const c = el("canvas", undefined, "rw-spark");
   const figure = el("figure", undefined, "rw-chart");
   const legend = el("figcaption", undefined, "rw-tools");
@@ -357,6 +357,10 @@ function chart(el, series, labels) {
   c.width = 640;
   c.height = 90;
   const ctx = c.getContext("2d");
+  const starts = times?.filter((a) => a.length).map((a) => a[0]) || [];
+  const ends = times?.filter((a) => a.length).map((a) => a.at(-1)) || [];
+  const first = starts.length ? Math.min(...starts) : 0,
+    last = ends.length ? Math.max(...ends) : 0;
   series.forEach((values, i) => {
     // Monitoring compares percentages; SQL result charts keep their native numeric range.
     const max = labels ? 100 : Math.max(1, ...values),
@@ -372,48 +376,185 @@ function chart(el, series, labels) {
     }
     ctx.lineWidth = 2;
     ctx.beginPath();
+    let connected = false;
     values.forEach((v, j) => {
-      const x = 2 + (j / Math.max(values.length - 1, 1)) * 636,
+      // A failed sample leaves a gap. Align hosts on the actual sample times.
+      if (!Number.isFinite(v)) {
+        connected = false;
+        return;
+      }
+      const fraction = times
+        ? (times[i][j] - first) / Math.max(1, last - first)
+        : j / Math.max(values.length - 1, 1);
+      const x = 2 + fraction * 636,
         y = 86 - ((v - min) / (max - min)) * 82;
-      if (j === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      if (connected) ctx.lineTo(x, y);
+      else {
+        ctx.moveTo(x, y);
+        ctx.fillStyle = color;
+        ctx.fillRect(x - 1, y - 1, 2, 2);
+      }
+      connected = true;
     });
     ctx.stroke();
   });
   if (labels) legend.prepend(el("small", "0–100%"));
+  if (times && starts.length) {
+    const range = el(
+      "small",
+      [first, last]
+        .filter((v, i) => !i || v !== first)
+        .map((v) => new Date(v * 1000).toLocaleTimeString())
+        .join(" – "),
+      "rw-time-range",
+    );
+    legend.append(range);
+  }
   return figure;
 }
 export function monitor(ui, generation) {
-  const { t, el, button, dialog, api, state, content, host } = ui;
+  const {
+    t,
+    el,
+    dialog,
+    api,
+    state,
+    content,
+    host,
+    select,
+    actionButton,
+    link,
+    empty,
+  } = ui;
+  const selected = host();
+  const address = (id) =>
+    "/remote/monitor" + (id ? "?host=" + encodeURIComponent(id) : "");
   let timer,
     closed = false,
-    table = false;
-  const controls = el("div", undefined, "rw-tools"),
-    list = el("div"),
-    details = el("pre"),
-    pollStatus = el("small");
-  content.append(controls, pollStatus, list, details);
-  let latest = {};
-  let members = [],
+    table = new URLSearchParams(location.search).get("layout") === "table";
+  let latest = {},
+    members = [],
     instance = "",
     version = "",
     refresh = Promise.resolve();
-  const alerts = new Map();
-  const cleanups = [];
+  const alerts = new Map(),
+    cleanups = [];
+  const controls = el("div", undefined, "rw-monitor-tools"),
+    actions = el("div", undefined, "rw-row-actions");
+  const picker = select(
+    [
+      ["", t("全部主机", "All hosts")],
+      ...state.catalog.Hosts.map((h) => [h.ID, h.Name]),
+    ],
+    selected?.ID,
+    (id) => location.assign(address(id)),
+  );
+  picker.setAttribute("aria-label", t("选择主机", "Select host"));
+  const scope = el("div", undefined, "rw-monitor-scope");
+  scope.append(ui.icon("server"), picker);
+  controls.append(scope, actions);
+  const pollStatus = el(
+    "p",
+    t("正在读取采样…", "Loading samples…"),
+    "rw-monitor-status",
+  );
+  pollStatus.setAttribute("role", "status");
+  const list = el("div");
+  content.append(controls, pollStatus, list);
+  const viewButtons = [];
+  if (!selected) {
+    const group = el("div", undefined, "rw-view-switch");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", t("显示方式", "View"));
+    for (const [isTable, label, glyph] of [
+      [false, t("卡片", "Cards"), "layout-grid"],
+      [true, t("表格", "Table"), "table"],
+    ]) {
+      const b = actionButton(
+        label,
+        () => {
+          table = isTable;
+          const url = new URL(location.href);
+          if (table) url.searchParams.set("layout", "table");
+          else url.searchParams.delete("layout");
+          history.replaceState(history.state, "", url);
+          paint();
+        },
+        glyph,
+        "button button--quiet",
+      );
+      viewButtons.push([b, isTable]);
+      group.append(b);
+    }
+    actions.append(group);
+  }
+  const wall = actionButton(
+    "",
+    () => fullscreen.toggle(),
+    "maximize",
+    "button button--quiet",
+  );
+  wall.dataset.enterLabel = t("全屏", "Fullscreen");
+  wall.dataset.exitLabel = t("退出全屏", "Exit fullscreen");
+  const fullscreen = window.ScriptBoardFullscreen(
+    content,
+    content,
+    wall,
+    cleanups,
+  );
+  const notifications = actionButton(
+    "",
+    async () => {
+      try {
+        await Notification.requestPermission();
+      } finally {
+        syncNotifications();
+      }
+    },
+    "bell",
+    "button button--quiet",
+  );
+  function syncNotifications() {
+    const permission =
+      window.isSecureContext && window.Notification?.permission;
+    notifications.disabled = permission !== "default";
+    notifications.title =
+      permission === "granted"
+        ? t("通知已允许", "Notifications allowed")
+        : permission === "denied"
+          ? t("通知已阻止", "Notifications blocked")
+          : permission === "default"
+            ? t("启用通知", "Enable notifications")
+            : t("通知不可用", "Notifications unavailable");
+    notifications.setAttribute("aria-label", notifications.title);
+  }
+  syncNotifications();
+  actions.append(notifications, wall);
+  const settingsLabel = t("采样设置", "Sampling settings");
+  if (selected && !selected.Disabled)
+    actions.append(
+      actionButton(
+        settingsLabel,
+        options,
+        "sliders-horizontal",
+        "button button--primary",
+      ),
+    );
   async function options() {
-    const h = host();
-    if (!h) return;
-    const config = await api("monitor.config", { HostID: h.ID });
-    if (closed || host()?.ID !== h.ID) return;
-    const opt = config || {};
-    const wasMuted = opt.MutedUntil > Math.floor(Date.now() / 1000);
-    const v = await dialog(
-      h.Name,
+    const opt = await api("monitor.config", { HostID: selected.ID });
+    if (closed) return;
+    const wasMuted = opt?.MutedUntil > Math.floor(Date.now() / 1000);
+    const saved = await dialog(
+      settingsLabel + " · " + selected.Name,
       [
-        ["Enabled", t("后台采样", "Background monitoring"), "checkbox"],
-        ["CPU", t("CPU 阈值 %", "CPU threshold %"), "number"],
-        ["Memory", t("内存阈值 %", "Memory threshold %"), "number"],
-        ["Consecutive", t("连续次数", "Consecutive samples"), "number"],
+        ["Enabled", t("启用采样", "Enable sampling"), "checkbox"],
+        ["CPU", t("CPU 阈值 (%)", "CPU threshold (%)"), "number"],
+        ["Memory", t("内存阈值 (%)", "Memory threshold (%)"), "number"],
+        [
+          "Consecutive",
+          t("连续异常次数", "Consecutive abnormal samples"),
+          "number",
+        ],
         ["mute", t("静默一小时", "Mute for one hour"), "checkbox"],
       ],
       {
@@ -424,175 +565,341 @@ export function monitor(ui, generation) {
         ...opt,
         mute: wasMuted,
       },
-    );
-    if (!v) return;
-    await api("monitor.configure", {
-      HostID: h.ID,
-      Monitor: {
-        ...v,
-        // Saving a threshold must preserve the existing mute deadline, even if it just expired.
-        MutedUntil: v.mute
-          ? wasMuted
-            ? opt.MutedUntil
-            : Math.floor(Date.now() / 1000) + 3600
-          : 0,
-      },
-    });
-    await update();
-  }
-  const wall = button(t("全屏", "Fullscreen"), () => fullscreen.toggle());
-  wall.dataset.enterLabel = wall.textContent;
-  wall.dataset.exitLabel = t("退出全屏", "Exit fullscreen");
-  wall.dataset.fullscreenText = "";
-  const fullscreen = window.ScriptBoardFullscreen(
-    content,
-    content,
-    wall,
-    cleanups,
-  );
-  const notifications = button("", async () => {
-    try {
-      await Notification.requestPermission();
-    } finally {
-      syncNotifications();
-    }
-  });
-  function syncNotifications() {
-    const permission =
-      window.isSecureContext && window.Notification?.permission;
-    notifications.disabled = permission !== "default";
-    notifications.textContent =
-      permission === "granted"
-        ? t("通知已允许", "Notifications allowed")
-        : permission === "denied"
-          ? t("通知已阻止", "Notifications blocked")
-          : permission === "default"
-            ? t("启用通知", "Enable notifications")
-            : t("通知不可用", "Notifications unavailable");
-  }
-  syncNotifications();
-  controls.append(
-    button(t("监控设置", "Settings"), options),
-    button(t("卡片 / 表格", "Cards / table"), () => {
-      table = !table;
-      paint();
-    }),
-    wall,
-    notifications,
-  );
-  for (const [type, cn, en] of [
-    ["logs", "日志", "Logs"],
-    ["processes", "进程", "Processes"],
-    ["services", "服务", "Services"],
-    ["containers", "容器", "Containers"],
-  ]) {
-    controls.append(
-      button(t(cn, en), async () => {
-        if (host())
-          details.textContent = await api("monitor.detail", {
-            HostID: host().ID,
-            Name: type,
+      t("保存", "Save"),
+      {
+        configure(form) {
+          for (const k of ["CPU", "Memory"]) {
+            const n = form.elements[k];
+            n.min = 0;
+            n.max = 100;
+            n.step = "any";
+          }
+          form.elements.Consecutive.min = 1;
+          form.elements.Consecutive.required = true;
+        },
+        submit(v) {
+          return api("monitor.configure", {
+            HostID: selected.ID,
+            Monitor: {
+              Enabled: v.Enabled,
+              CPU: v.CPU,
+              Memory: v.Memory,
+              Consecutive: v.Consecutive,
+              MutedUntil: v.mute
+                ? wasMuted
+                  ? opt.MutedUntil
+                  : Math.floor(Date.now() / 1000) + 3600
+                : 0,
+            },
           });
-      }),
+        },
+      },
+    );
+    if (saved) await update();
+  }
+  if (selected && !selected.Disabled) {
+    const section = el("details", undefined, "rw-diagnostics"),
+      bar = el("div", undefined, "rw-tools"),
+      output = el("pre");
+    output.hidden = true;
+    output.setAttribute("role", "status");
+    section.append(
+      el("summary", t("主机诊断", "Host diagnostics")),
+      bar,
+      output,
+    );
+    content.append(section);
+    let request = 0;
+    for (const [type, label] of [
+      ["logs", t("日志", "Logs")],
+      ["processes", t("进程", "Processes")],
+      ["services", t("服务", "Services")],
+      ["containers", t("容器", "Containers")],
+    ]) {
+      if (type === "containers" && selected.Platform === "windows") continue;
+      const tool = actionButton(
+        label,
+        async () => {
+          const seq = ++request;
+          for (const b of bar.querySelectorAll("[aria-pressed]"))
+            b.setAttribute("aria-pressed", String(b === tool));
+          output.hidden = false;
+          output.textContent = t("正在读取…", "Loading…");
+          try {
+            const result = await api("monitor.detail", {
+              HostID: selected.ID,
+              Name: type,
+            });
+            if (!closed && seq === request)
+              output.textContent = result?.trim() || t("无记录", "No records");
+          } catch (e) {
+            if (!closed && seq === request) output.textContent = e.message;
+          }
+        },
+        null,
+        "button button--quiet",
+      );
+      bar.append(tool);
+      tool.setAttribute("aria-pressed", "false");
+    }
+    if (selected.Platform !== "windows")
+      bar.append(
+        actionButton(
+          t("服务操作", "Service control"),
+          async () => {
+            const done = await dialog(
+              t("服务操作", "Service control") + " · " + selected.Name,
+              [
+                [
+                  "Name",
+                  t("类型", "Type"),
+                  [
+                    ["services", "systemd"],
+                    ["containers", "Docker"],
+                  ],
+                ],
+                [
+                  "Value",
+                  t("单元或容器名", "Unit or container"),
+                  "text",
+                  { required: true },
+                ],
+                [
+                  "To",
+                  t("动作", "Action"),
+                  [
+                    ["start", t("启动", "Start")],
+                    ["stop", t("停止", "Stop")],
+                  ],
+                ],
+              ],
+              { Name: "services", To: "start" },
+              t("执行", "Run"),
+              {
+                submit: (v) =>
+                  api("monitor.control", { HostID: selected.ID, ...v }),
+              },
+            );
+            if (done) {
+              request++;
+              for (const b of bar.querySelectorAll("[aria-pressed]"))
+                b.setAttribute("aria-pressed", "false");
+              output.hidden = false;
+              output.textContent =
+                done.Value +
+                " · " +
+                (done.To === "start"
+                  ? t("已启动", "Started")
+                  : t("已停止", "Stopped"));
+            }
+          },
+          null,
+          "button button--quiet",
+        ),
+      );
+  }
+  const cpu = "CPU",
+    memory = t("内存", "Memory"),
+    disk = t("磁盘", "Disk"),
+    received = t("累计接收", "Received"),
+    sent = t("累计发送", "Sent"),
+    sampled = t("采样时间", "Sample time");
+  function bytes(v) {
+    if (!Number.isFinite(v)) return "—";
+    const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    const n = Math.min(
+      units.length - 1,
+      Math.floor(Math.log2(Math.max(1, v)) / 10),
+    );
+    return (
+      (v / 1024 ** n).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+      " " +
+      units[n]
     );
   }
-  controls.append(
-    button(t("服务操作", "Service control"), async () => {
-      if (!host()) return;
-      const v = await dialog(host().Name, [
-        [
-          "Name",
-          t("类型", "Type"),
-          [
-            ["services", "systemd"],
-            ["containers", "Docker"],
-          ],
-        ],
-        ["Value", t("单元或容器名", "Unit or container")],
-        [
-          "To",
-          t("动作", "Action"),
-          [
-            ["start", t("启动", "Start")],
-            ["stop", t("停止", "Stop")],
-          ],
-        ],
-      ]);
-      if (v)
-        details.textContent = await api("monitor.control", {
-          HostID: host().ID,
-          ...v,
-        });
-    }),
-  );
+  const percent = (v) => (Number.isFinite(v) ? v.toFixed(1) + "%" : "—");
+  function status(view, m) {
+    if (!m) return [t("等待采样", "Awaiting sample"), "pending"];
+    if (m.Error) return [t("采样失败", "Sample failed"), "error"];
+    if (view.Alert === "threshold")
+      return [t("超过阈值", "Threshold exceeded"), "warn"];
+    return [t("正常", "Healthy"), "ok"];
+  }
+  function statusTag(view, m) {
+    const [label, tone] = status(view, m);
+    const tag = el("span", label, "rw-sample-state");
+    tag.dataset.tone = tone;
+    if (view.Options.MutedUntil > Date.now() / 1000)
+      tag.append(el("small", t(" · 静默中", " · Muted")));
+    return tag;
+  }
+  function summary(h) {
+    const view = latest[h.ID],
+      history = view.History,
+      m = history.at(-1),
+      valid = m && !m.Error ? m : null;
+    const stamp = m ? new Date(m.Time * 1000).toLocaleTimeString() : "—";
+    const values = [
+      percent(valid?.CPU),
+      percent(valid?.Memory),
+      percent(valid?.Disk),
+      bytes(valid?.RX),
+      bytes(valid?.TX),
+      stamp,
+    ];
+    const title = selected
+      ? el("h2", h.Name)
+      : link(h.Name, address(h.ID), "chevron-right", "rw-monitor-name");
+    if (table && !selected) {
+      const tr = el("tr"),
+        titleCell = el("td"),
+        statusCell = el("td");
+      titleCell.append(title);
+      statusCell.append(statusTag(view, m));
+      tr.append(titleCell, statusCell, ...values.map((v) => el("td", v)));
+      return tr;
+    }
+    const card = el("article", undefined, "rw-monitor-card");
+    const head = el("header");
+    head.append(title, statusTag(view, m));
+    const metrics = el("dl", undefined, "rw-metrics");
+    [cpu, memory, disk].forEach((name, i) => {
+      const group = el("div");
+      group.append(el("dt", name), el("dd", values[i]));
+      metrics.append(group);
+    });
+    card.append(head, metrics);
+    if ((selected || members.length === 1) && history.some((x) => !x.Error)) {
+      card.append(
+        chart(
+          el,
+          ["CPU", "Memory"].map((key) =>
+            history.map((x) => (x.Error ? null : x[key])),
+          ),
+          [cpu, memory],
+          [history.map((x) => x.Time), history.map((x) => x.Time)],
+        ),
+      );
+    }
+    const footer = el("dl", undefined, "rw-sample-foot");
+    [received, sent, sampled].forEach((name, i) => {
+      const g = el("div");
+      g.append(el("dt", name), el("dd", values[i + 3]));
+      footer.append(g);
+    });
+    card.append(footer);
+    if (m?.Error) card.append(el("p", m.Error, "rw-sample-error"));
+    return card;
+  }
   function paint() {
+    const focused = document.activeElement;
+    const focusedLink = list.contains(focused)
+      ? focused.getAttribute("href")
+      : null;
     list.replaceChildren();
-    let rows = table ? el("table", undefined, "rw-data") : list;
-    if (table) list.append(rows);
-    const comparison = [];
-    const names = [];
+    for (const [b, value] of viewButtons)
+      b.setAttribute("aria-pressed", String(table === value));
     syncNotifications();
-    for (const h of members) {
-      const v = latest[h.ID];
-      if (!v?.Options.Enabled) continue;
-      const history = v.History || [],
-        m = history.at(-1);
-      const label = m?.Error || v.Alert || t("在线", "Online");
-      const row = el(table ? "tr" : "div", undefined, table ? "" : "rw-panel");
-      rows.append(row);
-      const values = [
-        h.Name,
-        m
-          ? m.Error
-            ? label
-            : "CPU " +
-              m.CPU.toFixed(1) +
-              "% · RAM " +
-              m.Memory.toFixed(1) +
-              "% · Disk " +
-              m.Disk.toFixed(1) +
-              "%"
-          : t("等待采样", "Awaiting sample"),
-        m
-          ? "RX " +
-            m.RX +
-            " B · TX " +
-            m.TX +
-            " B · " +
-            new Date(m.Time * 1000).toLocaleTimeString()
-          : "",
-        v.Alert,
-      ];
-      for (const text of values)
-        if (text) row.append(el(table ? "td" : "span", text));
-      if (!table && history.length)
-        row.append(
+    const active = members.filter((h) => latest[h.ID]?.Options.Enabled);
+    const displayed = selected
+      ? active.filter((h) => h.ID === selected.ID)
+      : active;
+    ui.root.querySelector("[data-rw-count]").textContent = selected
+      ? selected.Login + "@" + selected.Address + ":" + selected.Port
+      : t("监控中", "Monitored hosts") + " · " + active.length;
+    if (!displayed.length) {
+      const label = selected?.Disabled
+        ? t("主机已停用", "Host disabled")
+        : selected
+          ? t("尚未启用采样", "Sampling is off")
+          : t("暂无监控主机", "No monitored hosts");
+      list.append(
+        empty(
+          label,
+          "activity",
+          !state.catalog.Hosts.length
+            ? link(t("新建主机", "New host"), "/remote/hosts?new=1", "plus")
+            : !selected
+              ? actionButton(
+                  t("选择主机", "Select host"),
+                  () => {
+                    picker.focus();
+                    picker.showPicker?.();
+                  },
+                  null,
+                  "button",
+                )
+              : null,
+        ),
+      );
+    } else if (table && !selected) {
+      const wrap = el("div", undefined, "rw-monitor-table"),
+        grid = el("table", undefined, "rw-data"),
+        thead = grid.createTHead().insertRow(),
+        body = grid.createTBody();
+      for (const name of [
+        t("主机", "Host"),
+        t("状态", "Status"),
+        cpu,
+        memory,
+        disk,
+        received,
+        sent,
+        sampled,
+      ]) {
+        const th = el("th", name);
+        th.scope = "col";
+        thead.append(th);
+      }
+      for (const h of displayed) body.append(summary(h));
+      wrap.append(grid);
+      list.append(wrap);
+    } else {
+      const cards = el("div", undefined, "rw-monitor-grid");
+      for (const h of displayed) cards.append(summary(h));
+      list.append(cards);
+    }
+    if (!selected && active.length > 1) {
+      const series = active.filter((h) =>
+        latest[h.ID].History.some((m) => !m.Error),
+      );
+      if (series.length > 1) {
+        const comparison = el("section", undefined, "rw-comparison");
+        comparison.append(
+          el("h2", t("多主机 CPU 趋势", "CPU comparison")),
           chart(
             el,
-            [history.map((x) => x.CPU), history.map((x) => x.Memory)],
-            ["CPU", t("内存", "Memory")],
+            series.map((h) =>
+              latest[h.ID].History.map((m) => (m.Error ? null : m.CPU)),
+            ),
+            series.map((h) => h.Name),
+            series.map((h) => latest[h.ID].History.map((m) => m.Time)),
           ),
         );
-      comparison.push(history.map((x) => x.CPU));
-      names.push(h.Name);
+        list.append(comparison);
+      }
+    }
+    for (const h of active) {
+      const v = latest[h.ID];
       if (
         v.Alert &&
+        v.Options.MutedUntil <= Date.now() / 1000 &&
         alerts.get(h.ID) !== v.Alert &&
         window.Notification?.permission === "granted"
       ) {
         try {
-          new Notification(h.Name, { body: v.Alert });
-        } catch (error) {
-          pollStatus.textContent = error.message;
+          new Notification(h.Name, { body: status(v, v.History.at(-1))[0] });
+        } catch (e) {
+          pollStatus.textContent = e.message;
         }
       }
       alerts.set(h.ID, v.Alert);
     }
-    if (comparison.length > 1)
-      list.append(
-        el("h3", t("多主机 CPU 趋势", "CPU comparison")),
-        chart(el, comparison, names),
-      );
+    window.ScriptBoardRenderIcons?.(list);
+    if (focusedLink)
+      Array.from(list.querySelectorAll("a"))
+        .find((a) => a.getAttribute("href") === focusedLink)
+        ?.focus({ preventScroll: true });
   }
   async function syncMonitor() {
     if (closed) return;

@@ -42,8 +42,15 @@ func (s *Service) Do(ctx context.Context, owner string, r Request) (any, error) 
 		return s.saveHost(ctx, r.Host)
 	case "host.delete":
 		return nil, s.removeHost(ctx, r.HostID)
-	case "identity.save":
-		return s.saveIdentity(ctx, r.Identity, r.Credential)
+	case "identity.save", "identity.replace":
+		return s.saveIdentity(ctx, r.Identity, r.Credential, r.Action == "identity.replace")
+	case "identity.rename":
+		name := strings.TrimSpace(r.Identity.Name)
+		if name == "" {
+			return nil, errors.New("identity name is required")
+		}
+		// A rename only changes metadata, keeping the sealed credential and its live sessions.
+		return nil, existingIdentity(s.db.ExecContext(ctx, "UPDATE remote_identities SET name=? WHERE id=?", name, r.Identity.ID))
 	case "identity.delete":
 		_, err := s.db.ExecContext(ctx, "DELETE FROM remote_identities WHERE id=?", r.ID)
 		return nil, err

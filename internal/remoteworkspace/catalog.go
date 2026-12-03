@@ -142,13 +142,24 @@ func (s *Service) catalog(ctx context.Context, owner string) (Catalog, error) {
 	}
 	return c, rows.Err()
 }
-func (s *Service) saveIdentity(ctx context.Context, i Identity, c Credential) (string, error) {
+func existingIdentity(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return errors.New("identity not found")
+	}
+	return err
+}
+
+func (s *Service) saveIdentity(ctx context.Context, i Identity, c Credential, replace bool) (string, error) {
 	s.edit.Lock()
 	defer s.edit.Unlock()
-	if strings.TrimSpace(i.Name) == "" || c.PrivateKey == "" && c.Password == "" {
+	if (!replace && strings.TrimSpace(i.Name) == "") || c.PrivateKey == "" && c.Password == "" {
 		return "", errors.New("identity needs a name and password or private key")
 	}
-	if i.ID == "" {
+	if i.ID == "" && !replace {
 		i.ID = id()
 	}
 	raw, err := json.Marshal(c)
@@ -160,7 +171,11 @@ func (s *Service) saveIdentity(ctx context.Context, i Identity, c Credential) (s
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.ExecContext(ctx, "INSERT INTO remote_identities(id,name,secret) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,secret=excluded.secret", i.ID, i.Name, sealed)
+	if replace {
+		err = existingIdentity(s.db.ExecContext(ctx, "UPDATE remote_identities SET secret=? WHERE id=?", sealed, i.ID))
+	} else {
+		_, err = s.db.ExecContext(ctx, "INSERT INTO remote_identities(id,name,secret) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,secret=excluded.secret", i.ID, i.Name, sealed)
+	}
 	if err == nil {
 		rows, e := s.db.QueryContext(ctx, "SELECT id FROM remote_hosts WHERE identity_id=?", i.ID)
 		if e != nil {

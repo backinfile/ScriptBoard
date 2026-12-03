@@ -88,6 +88,8 @@ func (a *App) workspaceAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch v.Action {
+	case "identity.rename", "identity.replace":
+		a.recordAuditForRequest(r, "remote_"+v.Action, v.Identity.ID, "succeeded")
 	case "host.save", "host.delete", "identity.save", "identity.delete", "terminal.open", "rule.start", "rule.stop", "rule.delete", "rule.save", "file.commit", "file.delete", "file.move", "monitor.control", "db.save", "db.link", "db.delete":
 		a.recordAuditForRequest(r, "remote_"+v.Action, v.HostID+v.ID, "succeeded")
 	}
