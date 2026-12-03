@@ -343,7 +343,7 @@ func (m *Manager) StartOneTime(request OneTimeStartRequest) (string, error) {
 	}
 	extension := strings.ToLower(request.Extension)
 	switch extension {
-	case ".cmd", ".ps1", ".py", ".sh", ".js", ".sbflow":
+	case ".cmd", ".ps1", ".py", ".sh", ".js":
 	default:
 		return "", errors.New("one-time source extension is not supported")
 	}
@@ -1472,9 +1472,6 @@ func randomID() (string, error) {
 
 func resolveExecutors(extension string, overrides map[string][]string) ([]executorCandidate, error) {
 	extension = strings.ToLower(extension)
-	if extension == ".sbflow" {
-		return []executorCandidate{{path: "scriptboard-builtin"}}, nil
-	}
 	type configuredCandidate struct {
 		name   string
 		prefix []string

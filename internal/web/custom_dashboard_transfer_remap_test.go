@@ -14,25 +14,21 @@ import (
 	"testing"
 )
 
-// 面板导入导出扩展：actions 的 quickRunId 与 flow 的 runId 是本机 ID，
-// 导出附带名称、导入按名称重映射；未匹配的 action 降级丢弃，flow 未匹配拒绝导入。
-
-func transferRemapFixture(t *testing.T) (dashboardFlowFixture, string) {
+func (fixture dashboardActionFixture) formPageToken(t *testing.T) string {
 	t.Helper()
-	fixture := createFlowFixture(t, false)
-	db, err := sql.Open("sqlite", filepath.Join(fixture.state, "app.db"))
+	response, err := fixture.client.Get(fixture.serverURL + "/config/dashboards?dashboard=" + fixture.dashboard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	var quickRunID string
-	if err := db.QueryRow("SELECT id FROM quick_runs WHERE name='flow-build'").Scan(&quickRunID); err != nil {
+	defer response.Body.Close()
+	page, err := io.ReadAll(response.Body)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return fixture, quickRunID
+	return formToken(t, page)
 }
 
-func createTransferCards(t *testing.T, fixture dashboardFlowFixture, quickRunID string) {
+func createTransferCards(t *testing.T, fixture dashboardActionFixture, quickRunID string) {
 	t.Helper()
 	// 卡片 A：数值卡 + quick_run 操作 + browser_http 操作。
 	actions, err := json.Marshal([]map[string]any{
@@ -54,14 +50,10 @@ func createTransferCards(t *testing.T, fixture dashboardFlowFixture, quickRunID 
 	if response.StatusCode != http.StatusSeeOther {
 		t.Fatalf("create action card status=%d", response.StatusCode)
 	}
-	// 卡片 B：flow 卡。
-	status, _ := fixture.createFlowCard(t, flowFixtureYAML)
-	if status != http.StatusSeeOther {
-		t.Fatalf("create flow card status=%d", status)
-	}
+
 }
 
-func exportTransferBundle(t *testing.T, fixture dashboardFlowFixture) map[string]any {
+func exportTransferBundle(t *testing.T, fixture dashboardActionFixture) map[string]any {
 	t.Helper()
 	response, err := fixture.client.Get(fixture.serverURL + "/config/dashboards?dashboard=" + fixture.dashboard)
 	if err != nil {
@@ -74,8 +66,8 @@ func exportTransferBundle(t *testing.T, fixture dashboardFlowFixture) map[string
 	for _, match := range cardIDPattern.FindAllStringSubmatch(string(page), -1) {
 		cardIDs = append(cardIDs, match[1])
 	}
-	if len(cardIDs) != 2 {
-		t.Fatalf("expected 2 cards, got %v", cardIDs)
+	if len(cardIDs) != 1 {
+		t.Fatalf("expected 1 card, got %v", cardIDs)
 	}
 	values := url.Values{}
 	for _, id := range cardIDs {
@@ -97,7 +89,7 @@ func exportTransferBundle(t *testing.T, fixture dashboardFlowFixture) map[string
 	return bundle
 }
 
-func importTransferBundle(t *testing.T, fixture dashboardFlowFixture, dashboardID string, bundle map[string]any) *http.Response {
+func importTransferBundle(t *testing.T, fixture dashboardActionFixture, dashboardID string, bundle map[string]any) *http.Response {
 	t.Helper()
 	response, err := fixture.client.Get(fixture.serverURL + "/config/dashboards?dashboard=" + dashboardID)
 	if err != nil {
@@ -133,7 +125,7 @@ func importTransferBundle(t *testing.T, fixture dashboardFlowFixture, dashboardI
 	return response
 }
 
-func createSecondDashboard(t *testing.T, fixture dashboardFlowFixture, slug string) string {
+func createSecondDashboard(t *testing.T, fixture dashboardActionFixture, slug string) string {
 	t.Helper()
 	response, err := fixture.client.PostForm(fixture.serverURL+"/config/dashboards", url.Values{
 		"csrf_token": {fixture.formPageToken(t)}, "name": {"导入目标"}, "slug": {slug},
@@ -150,9 +142,9 @@ func createSecondDashboard(t *testing.T, fixture dashboardFlowFixture, slug stri
 	return id
 }
 
-func importedCardConfig(t *testing.T, fixture dashboardFlowFixture, dashboardID, cardName string) map[string]any {
+func importedCardConfig(t *testing.T, fixture dashboardActionFixture, dashboardID, cardName string) map[string]any {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(fixture.state, "app.db"))
+	db, err := sql.Open("sqlite", filepath.Join(fixture.stateRoot, "app.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,39 +161,22 @@ func importedCardConfig(t *testing.T, fixture dashboardFlowFixture, dashboardID,
 }
 
 func TestCustomDashboardTransferRemapsQuickRunRefs(t *testing.T) {
-	fixture, quickRunID := transferRemapFixture(t)
+	fixture := setupDashboardActionFixture(t)
+	fixture.dashboard = createSecondDashboard(t, fixture, "export-source")
+	quickRunID := fixture.quickRun
 	createTransferCards(t, fixture, quickRunID)
 	bundle := exportTransferBundle(t, fixture)
 
-	// 导出注解：quick_run 操作带 quickRunName；flow 节点/post 带 run 名称。
 	nodes, _ := bundle["nodes"].([]any)
-	if len(nodes) != 2 {
+	if len(nodes) != 1 {
 		t.Fatalf("bundle nodes=%v", nodes)
 	}
-	var actionCard, flowCard map[string]any
-	for _, raw := range nodes {
-		card := raw.(map[string]any)
-		switch card["name"] {
-		case "操作卡":
-			actionCard = card
-		case "发布流程":
-			flowCard = card
-		}
-	}
-	if actionCard == nil || flowCard == nil {
-		t.Fatalf("bundle cards missing: %v", nodes)
-	}
-	actionConfig := actionCard["config"].(map[string]any)
+	actionConfig := nodes[0].(map[string]any)["config"].(map[string]any)
 	actions := actionConfig["actions"].([]any)
 	firstAction := actions[0].(map[string]any)
-	if firstAction["quickRunName"] != "flow-build" || firstAction["quickRunId"] != quickRunID {
+	if firstAction["quickRunName"] != "面板操作" || firstAction["quickRunId"] != quickRunID {
 		t.Fatalf("exported action=%v", firstAction)
 	}
-	flowConfig := flowCard["config"].(map[string]any)["flow"].(map[string]any)
-	if flowConfig["nodes"].([]any)[0].(map[string]any)["run"] != "flow-build" {
-		t.Fatalf("exported flow=%v", flowConfig)
-	}
-
 	// 跨实例模拟：抹掉本机 ID，只留名称，导入后应重映射回本机 ID。
 	target := createSecondDashboard(t, fixture, "import-target")
 	tampered := deepCopyBundle(t, bundle)
@@ -219,14 +194,9 @@ func TestCustomDashboardTransferRemapsQuickRunRefs(t *testing.T) {
 				}
 			}
 		}
-		if flow, ok := config["flow"].(map[string]any); ok {
-			for _, key := range []string{"nodes", "post"} {
-				for _, entry := range flow[key].([]any) {
-					entry.(map[string]any)["runId"] = "qr-foreign"
-				}
-			}
-		}
 	}
+	// Older exports may contain retired cards alongside usable actions.
+	tampered["nodes"] = append([]any{map[string]any{"type": "flow", "name": "Archived"}}, tampered["nodes"].([]any)...)
 	response := importTransferBundle(t, fixture, target, tampered)
 	response.Body.Close()
 	if response.StatusCode != http.StatusSeeOther || strings.Contains(response.Header.Get("Location"), "import_error") {
@@ -240,15 +210,6 @@ func TestCustomDashboardTransferRemapsQuickRunRefs(t *testing.T) {
 	if _, leaked := importedActions[0].(map[string]any)["quickRunName"]; leaked {
 		t.Fatal("quickRunName annotation leaked into stored config")
 	}
-	importedFlow := importedCardConfig(t, fixture, target, "发布流程")["flow"].(map[string]any)
-	for _, key := range []string{"nodes", "post"} {
-		for _, entry := range importedFlow[key].([]any) {
-			if entry.(map[string]any)["runId"] == "qr-foreign" || entry.(map[string]any)["runId"] == "" {
-				t.Fatalf("flow %s not remapped: %v", key, entry)
-			}
-		}
-	}
-
 	// 未匹配的 action 名称：降级丢弃该操作，browser_http 保留。
 	target2 := createSecondDashboard(t, fixture, "import-target-2")
 	unmatched := deepCopyBundle(t, bundle)
@@ -278,27 +239,6 @@ func TestCustomDashboardTransferRemapsQuickRunRefs(t *testing.T) {
 		t.Fatalf("unmatched action should be dropped: %v", degraded)
 	}
 
-	// 未匹配的 flow run 名称：整个导入拒绝（DAG 不允许缺节点）。
-	target3 := createSecondDashboard(t, fixture, "import-target-3")
-	broken := deepCopyBundle(t, bundle)
-	for _, raw := range broken["nodes"].([]any) {
-		card := raw.(map[string]any)
-		config, ok := card["config"].(map[string]any)
-		if !ok {
-			continue
-		}
-		if flow, ok := config["flow"].(map[string]any); ok {
-			for _, entry := range flow["nodes"].([]any) {
-				entry.(map[string]any)["runId"] = "qr-foreign"
-				entry.(map[string]any)["run"] = "no-such-run"
-			}
-		}
-	}
-	response = importTransferBundle(t, fixture, target3, broken)
-	response.Body.Close()
-	if !strings.Contains(response.Header.Get("Location"), "import_error=failed") {
-		t.Fatalf("broken flow import location=%q, want import_error=failed", response.Header.Get("Location"))
-	}
 }
 
 func deepCopyBundle(t *testing.T, bundle map[string]any) map[string]any {

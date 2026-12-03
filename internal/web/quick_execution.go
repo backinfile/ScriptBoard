@@ -490,9 +490,9 @@ func (a *App) rerunOneTimeRun(response http.ResponseWriter, request *http.Reques
 		http.Error(response, "one-time Run is unavailable", http.StatusNotFound)
 		return
 	}
-	// Workflow steps must be dispatched through their saved Entry and resource queue.
-	if sourceRun.SourceType == "workflow" {
-		http.Error(response, "Run this workflow through its Entry", http.StatusConflict)
+	// Archived orchestration runs remain readable in history.
+	if retiredRunSource(sourceRun.SourceType) {
+		http.Error(response, "This run is read-only", http.StatusGone)
 		return
 	}
 	source, err := a.runs.ReadSource(sourceRun.ID)
@@ -533,4 +533,8 @@ func (a *App) rerunOneTimeRun(response http.ResponseWriter, request *http.Reques
 		return
 	}
 	http.Redirect(response, request, "/history/runs/"+url.PathEscape(id), http.StatusSeeOther)
+}
+
+func retiredRunSource(source string) bool {
+	return source == "workflow" || source == "dashboard-flow"
 }

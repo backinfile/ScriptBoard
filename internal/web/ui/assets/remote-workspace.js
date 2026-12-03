@@ -164,10 +164,18 @@ export function mountWorkspace(root) {
     { configure, submit } = {},
   ) {
     return new Promise((resolve) => {
-      const d = el("dialog"),
-        form = el("form");
-      d.append(form);
-      form.append(el("h2", title));
+      const d = el("dialog", undefined, "rw-drawer"),
+        form = el("form"),
+        head = el("header", undefined, "drawer-head"),
+        body = el("div", undefined, "drawer-body");
+      d.setAttribute("aria-label", title);
+      const close = el("button", undefined, "icon-button x");
+      close.type = "button";
+      close.setAttribute("aria-label", t("关闭", "Close"));
+      close.append(icon("x"));
+      head.append(el("h2", title), close);
+      d.append(head, form);
+      form.append(body);
       const values = [];
       for (const [key, label, kind = "text", opts] of fields) {
         const n = Array.isArray(kind)
@@ -187,21 +195,46 @@ export function mountWorkspace(root) {
         n.name = key;
         const l = el("label", undefined, "rw-field");
         l.append(el("span", label), n);
-        form.append(l);
+        body.append(l);
         values.push([key, n, kind]);
       }
       if (configure) {
         configure(form);
         form.addEventListener("change", () => configure(form));
       }
-      const cancel = button(t("取消", "Cancel"), () => d.close());
-      const save = el("button", confirm, "rw-btn primary");
+      const cancel = button(
+        t("取消", "Cancel"),
+        () => d.close(),
+        "button button--quiet",
+      );
+      const save = el("button", confirm, "button button--primary");
       save.type = "submit";
-      const foot = el("footer");
+      const foot = el("footer", undefined, "drawer-foot");
       foot.append(cancel, save);
       const error = el("p", undefined, "rw-form-error");
       error.setAttribute("role", "alert");
-      form.append(error, foot);
+      body.append(error);
+      form.append(foot);
+      close.onclick = () => d.close();
+      function outside(event) {
+        const r = d.getBoundingClientRect();
+        return (
+          event.target === d &&
+          (event.clientX < r.left ||
+            event.clientX > r.right ||
+            event.clientY < r.top ||
+            event.clientY > r.bottom)
+        );
+      }
+      let pressedBackdrop = false;
+      d.onpointerdown = (e) => {
+        pressedBackdrop = outside(e);
+      };
+      d.onclick = (e) => {
+        if (pressedBackdrop && outside(e) && !save.disabled) d.close();
+      };
+      const dismiss = () => d.close();
+      abort.signal.addEventListener("abort", dismiss, { once: true });
       d.addEventListener("cancel", (e) => {
         if (save.disabled) e.preventDefault();
       });
@@ -218,24 +251,31 @@ export function mountWorkspace(root) {
                 ? Number(n.value)
                 : n.value;
         if (submit) {
-          save.disabled = cancel.disabled = true;
+          save.disabled = cancel.disabled = close.disabled = true;
           try {
             await submit(draft);
           } catch (e) {
             error.textContent = e.message;
+            error.scrollIntoView({ block: "nearest" });
             return;
           } finally {
-            save.disabled = cancel.disabled = false;
+            save.disabled = cancel.disabled = close.disabled = false;
           }
         }
         value = draft;
         d.close();
       };
       d.onclose = () => {
+        abort.signal.removeEventListener("abort", dismiss);
         d.remove();
         resolve(value);
       };
-      root.append(d);
+      (document.fullscreenElement || root).append(d);
+      const first = Array.from(
+        body.querySelectorAll("input,select,textarea"),
+      ).find((n) => !n.disabled && !n.closest("[hidden]"));
+      (first || cancel).autofocus = true;
+      window.ScriptBoardRenderIcons?.(head);
       d.showModal();
     });
   }
@@ -570,7 +610,11 @@ export function mountWorkspace(root) {
   }
   async function edit(h = {}, copy = false) {
     const values = await dialog(
-      t("主机档案", "Host"),
+      copy
+        ? t("复制主机", "Duplicate host")
+        : h.ID
+          ? t("编辑主机", "Edit host") + " · " + h.Name
+          : t("新建主机", "New host"),
       [
         ["Name", t("名称", "Name"), "text", { required: true }],
         ["Address", t("地址", "Address"), "text", { required: true }],

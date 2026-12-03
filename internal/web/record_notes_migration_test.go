@@ -14,7 +14,7 @@ func TestRecordNotesSurviveSupportedUpgrades(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tables := []string{"users", "quick_run_groups", "quick_runs", "schedule_groups", "schedules", "file_quick_access_pins", "website_monitors", "external_trigger_groups", "external_trigger_keys", "external_trigger_entries", "fleet_peers", "mysql_instances", "mysql_backup_plans", "redis_instances", "custom_dashboards", "custom_dashboard_cards", "custom_tabs", "kubernetes_connection"}
+			tables := []string{"users", "quick_run_groups", "quick_runs", "schedule_groups", "schedules", "file_quick_access_pins", "website_monitors", "external_trigger_groups", "external_trigger_keys", "external_trigger_entries", "mysql_instances", "mysql_backup_plans", "redis_instances", "custom_dashboards", "custom_dashboard_cards", "custom_tabs", "kubernetes_connection"}
 			for _, table := range tables {
 				if _, err := db.Exec("ALTER TABLE " + table + " DROP COLUMN note"); err != nil {
 					t.Fatal(err)

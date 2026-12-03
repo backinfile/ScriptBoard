@@ -6377,66 +6377,6 @@ body.custom-dashboard-monitor .custom-dashboard-workspace{width:100%;max-width:n
 .custom-dashboard-import-ai-hint>svg{width:15px;height:15px;margin-top:2px;color:var(--accent)}
 .custom-dashboard-import-ai-hint code{font-family:var(--font-mono);font-size:.68rem}
 
-/* Flow cards: vertical timeline nodes with per-state colors, a running pulse, post rows, and the history popover. */
-.custom-dashboard-flow{display:grid;gap:12px}
-.custom-dashboard-flow__nodes{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:0;padding:0;list-style:none}
-/* 一个节点固定占一行（时间线式）：运行中出现开始时间/耗时/消息不再挤动其他节点。 */
-.custom-dashboard-flow__node{position:relative;border:1px solid var(--rule);border-radius:12px;font-size:.76rem;font-weight:600;background:color-mix(in srgb,var(--surface) 55%,transparent)}
-/* 节点之间的连接线段，只画在间隙里。 */
-.custom-dashboard-flow__node:not(:last-child)::after{content:"";position:absolute;left:18px;top:100%;height:6px;width:2px;background:var(--rule)}
-.custom-dashboard-flow__node-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:100%;padding:8px 12px;color:inherit;text-decoration:none;border-radius:inherit}
-.custom-dashboard-flow__node i{position:relative;z-index:1;width:9px;height:9px;border-radius:50%;background:var(--faint)}
-.custom-dashboard-flow__node small{color:var(--muted);font-size:.64rem;font-weight:450}
-.custom-dashboard-flow__node-duration{margin-left:auto;font-variant-numeric:tabular-nums}
-.custom-dashboard-flow__node-kind{display:inline-flex}
-.custom-dashboard-flow__node-kind>svg{width:12px;height:12px}
-.custom-dashboard-flow__node-message{flex-basis:100%}
-.custom-dashboard-flow__node[data-state=failed] .custom-dashboard-flow__node-message{color:var(--danger)}
-.custom-dashboard-flow__post small{font-size:.62rem;opacity:.85}
-.custom-dashboard-flow__node[data-state=running]{border-color:var(--accent);color:var(--accent)}
-.custom-dashboard-flow__node[data-state=running] i{background:var(--accent);animation:custom-dashboard-flow-pulse 1.2s ease-in-out infinite}
-.custom-dashboard-flow__node[data-state=succeeded]{border-color:var(--success);color:var(--success)}
-.custom-dashboard-flow__node[data-state=succeeded] i{background:var(--success)}
-.custom-dashboard-flow__node[data-state=failed]{border-color:var(--danger);color:var(--danger)}
-.custom-dashboard-flow__node[data-state=failed] i{background:var(--danger)}
-.custom-dashboard-flow__node[data-state=skipped]{opacity:.55}
-.custom-dashboard-flow__node:has(.custom-dashboard-flow__node-link[href]){cursor:pointer}
-.custom-dashboard-flow__node:has(.custom-dashboard-flow__node-link[href]):hover{border-color:var(--accent)}
-@keyframes custom-dashboard-flow-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.75)}}
-.custom-dashboard-flow__posts{display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;border-top:1px dashed var(--rule)}
-.custom-dashboard-flow__post{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--rule);border-radius:999px;color:var(--muted);font-size:.68rem}
-.custom-dashboard-flow__post[data-state=succeeded]{border-color:var(--success);color:var(--success)}
-.custom-dashboard-flow__post[data-state=failed]{border-color:var(--danger);color:var(--danger)}
-.custom-dashboard-flow__post[data-state=running]{border-color:var(--accent);color:var(--accent)}
-.custom-dashboard-flow__status{margin:0;font-size:.74rem}
-.custom-dashboard-flow__status[data-state=running]{color:var(--accent)}
-.custom-dashboard-flow__status[data-state=succeeded]{color:var(--success)}
-/* 操作条：运行按钮 + 历史图标按钮 + 上次执行信息。 */
-.custom-dashboard-flow__bar{display:flex;align-items:center;gap:8px}
-.custom-dashboard-flow__bar>[data-dashboard-flow-run]{flex:1;white-space:nowrap}
-.custom-dashboard-flow__last{margin:0;color:var(--muted);font-size:.68rem;font-weight:450;white-space:nowrap}
-.custom-dashboard-flow__last[data-state=succeeded]{color:var(--success)}
-.custom-dashboard-flow__last[data-state=failed]{color:var(--danger)}
-/* 历史面板：晴雨表 + 最近记录列表。 */
-.custom-dashboard-flow__history{display:grid;gap:10px;padding:12px;border:1px solid var(--rule);border-radius:12px;background:color-mix(in srgb,var(--surface) 55%,transparent)}
-.custom-dashboard-flow__bars{display:flex;align-items:flex-end;gap:3px;height:26px}
-.custom-dashboard-flow__bar-mark{width:8px;border-radius:2px;background:var(--faint);transition:height .18s ease}
-.custom-dashboard-flow__bar-mark[data-state=succeeded]{background:var(--success)}
-.custom-dashboard-flow__bar-mark[data-state=failed]{background:var(--danger)}
-.custom-dashboard-flow__history-list{display:grid;gap:6px;margin:0;padding:0;list-style:none;max-height:180px;overflow:auto}
-.custom-dashboard-flow__history-list li{display:flex;align-items:center;gap:8px;font-size:.68rem;color:var(--muted)}
-.custom-dashboard-flow__history-list i{width:7px;height:7px;border-radius:50%;background:var(--faint)}
-.custom-dashboard-flow__history-list li[data-state=succeeded] i{background:var(--success)}
-.custom-dashboard-flow__history-list li[data-state=failed] i{background:var(--danger)}
-.custom-dashboard-flow__history-list time{font-variant-numeric:tabular-nums}
-.custom-dashboard-flow__history-list .custom-dashboard-flow__history-actor{margin-left:auto;font-size:.62rem;opacity:.8}
-.custom-dashboard-flow__history-empty{margin:0;color:var(--muted);font-size:.7rem;text-align:center}
-.custom-dashboard-flow__status[data-state=failed]{color:var(--danger)}
-.custom-dashboard-card-preview__flow{display:flex;gap:6px}
-.custom-dashboard-card-preview__flow span{padding:4px 9px;border:1px solid var(--rule);border-radius:999px;font-size:.64rem;font-weight:600}
-.custom-dashboard-card-preview__flow span[data-state=succeeded]{border-color:var(--success);color:var(--success)}
-.custom-dashboard-card-preview__flow span[data-state=running]{border-color:var(--accent);color:var(--accent)}
-
 /* Display pages (monitor/public) get a dark ambient treatment: gradient-bordered
    cards with per-type accents on a deep canvas. Config/admin views keep the
    neutral ledger palette above. */
@@ -9257,12 +9197,6 @@ html:not([data-pjax-swapped]) body[data-app-shell] .wb-enhanced>*{animation:none
 }
 
 /* Keep flow outcomes readable within narrow cards instead of clipping the timeline. */
-.custom-dashboard-flow{min-width:0;grid-template-columns:minmax(0,1fr)}
-.custom-dashboard-flow__node,.custom-dashboard-flow__node-link{min-width:0;overflow-wrap:anywhere}
-.custom-dashboard-flow__bar{flex-wrap:wrap}
-.custom-dashboard-flow__last{white-space:normal;overflow-wrap:anywhere}
-.custom-dashboard-flow__post{max-width:100%;flex-wrap:wrap;overflow-wrap:anywhere}
-@media(max-width:600px){.custom-dashboard-flow__last{flex-basis:100%}.custom-dashboard-flow__node-duration{flex-basis:100%;margin-left:17px}}
 
 /* Keep mobile card metadata on its own row so it cannot cover the edit action. */
 .custom-dashboard-admin .custom-dashboard-card__config{flex-wrap:wrap;gap:6px 14px}
@@ -9275,7 +9209,6 @@ body.custom-dashboard-public .custom-dashboard-surface{min-height:0;padding:24px
 .custom-dashboard-public .custom-dashboard-title{padding-top:0}
 .custom-dashboard-public .custom-dashboard-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),460px));justify-content:start}
 .custom-dashboard-public .custom-dashboard-card__actions-bar .button--primary{color:#fff;background:#354bd5}
-.custom-dashboard-public .custom-dashboard-flow{--success:#57d99c;--danger:#ff9a90;--muted:#b6bfd1}
 @media(max-width:760px){
  .custom-dashboard-admin .custom-dashboard-card>header>div:first-child{grid-column:2;grid-row:1;display:grid;gap:4px}
  .custom-dashboard-admin .custom-dashboard-card__actions{grid-column:3;grid-row:1;align-self:start}

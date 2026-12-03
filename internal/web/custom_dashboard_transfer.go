@@ -94,8 +94,7 @@ func (a *App) exportCustomDashboard(response http.ResponseWriter, request *http.
 		}
 		delete(selected, card.ID)
 		config := append(json.RawMessage(nil), card.Config...)
-		// actions 的 quickRunId 与 flow 的 runId 是本机 ID；导出时附带/刷新
-		// 快捷执行项名称，导入端按名称重映射（与网站监控 ID 同一先例）。
+
 		config = annotateCustomDashboardQuickRunRefs(config, quickRunNamesByID)
 		record := customDashboardCardConfigRecord{
 			Name: card.Name, Note: card.Note, Type: card.Type, SourceURL: card.SourceURL, Headers: card.Headers,
@@ -186,25 +185,13 @@ func (a *App) importCustomDashboard(response http.ResponseWriter, request *http.
 		if record.Type == customdashboard.CardWebsite {
 			config = remapCustomDashboardMonitorConfig(config, record.WebsiteMonitors, monitors)
 		}
-		// actions/flow 的快捷执行项引用按名称重映射到本机 ID；flow 节点
-		// 无法解析时拒绝导入（DAG 不允许缺节点），actions 未匹配则降级丢弃。
-		config, err := remapCustomDashboardQuickRunRefs(config, quickRunIDs, quickRunNamesByName)
-		if err != nil {
-			a.redirectCustomDashboardImportError(response, request, "failed")
-			return
-		}
+
+		config = remapCustomDashboardQuickRunRefs(config, quickRunIDs, quickRunNamesByName)
 		inputs = append(inputs, customdashboard.CardInput{
 			Name: record.Name, Note: record.Note, Type: record.Type, SourceURL: record.SourceURL, Headers: record.Headers,
 			ValuePath: record.ValuePath, SecondaryPath: record.SecondaryPath, Formula: record.Formula,
 			Config: config, RefreshSeconds: record.RefreshSeconds,
 		})
-	}
-	// 含 script/uses 节点的流程卡片需要执行管理权限才能导入。
-	for _, input := range inputs {
-		if err := a.enforceFlowExecutionPermission(request, input); err != nil {
-			http.Error(response, err.Error(), http.StatusForbidden)
-			return
-		}
 	}
 	if err := a.customDashboards.ImportCards(request.Context(), dashboardID, inputs); err != nil {
 		a.redirectCustomDashboardImportError(response, request, "failed")
@@ -242,9 +229,7 @@ func decodeCustomDashboardConfigFile(raw []byte) (customDashboardConfigFile, err
 }
 
 func selectedCustomDashboardCards(cards []customDashboardCardConfigRecord, form url.Values) ([]customDashboardCardConfigRecord, error) {
-	if form.Get("selection_present") != "1" {
-		return cards, nil
-	}
+	explicit := form.Get("selection_present") == "1"
 	requested := make(map[int]struct{}, len(form["selection"]))
 	for _, rawIndex := range form["selection"] {
 		index, err := strconv.Atoi(rawIndex)
@@ -253,14 +238,15 @@ func selectedCustomDashboardCards(cards []customDashboardCardConfigRecord, form 
 		}
 		requested[index] = struct{}{}
 	}
-	if len(requested) == 0 {
-		return nil, errors.New("至少选择一个节点")
-	}
 	selected := make([]customDashboardCardConfigRecord, 0, len(requested))
 	for index, card := range cards {
-		if _, included := requested[index]; included {
+		// Keep original indexes when importing a mixed export from older installations.
+		if _, included := requested[index]; card.Type != "flow" && (!explicit || included) {
 			selected = append(selected, card)
 		}
+	}
+	if len(selected) == 0 {
+		return nil, errors.New("未选择可用卡片")
 	}
 	return selected, nil
 }
@@ -329,8 +315,7 @@ func (a *App) customDashboardQuickRunNameMaps(ctx context.Context) (byID, byName
 	return byID, byName
 }
 
-// annotateCustomDashboardQuickRunRefs 在导出配置中附带快捷执行项名称：
-// actions[].quickRunName 新增；flow 节点/post 的 run 名称按当前库刷新。
+// Export action names so Quick Run bindings can be resolved on another instance.
 func annotateCustomDashboardQuickRunRefs(config json.RawMessage, quickRunNamesByID map[string]string) json.RawMessage {
 	if len(config) == 0 {
 		return config
@@ -354,41 +339,6 @@ func annotateCustomDashboardQuickRunRefs(config json.RawMessage, quickRunNamesBy
 			}
 		}
 	}
-	if raw, present := fields["flow"]; present {
-		var flow struct {
-			Nodes []map[string]any `json:"nodes"`
-			Post  []map[string]any `json:"post"`
-		}
-		if err := json.Unmarshal(raw, &flow); err == nil {
-			var refresh func([]map[string]any)
-			refresh = func(entries []map[string]any) {
-				for _, entry := range entries {
-					refresh(nestedFlowPosts(entry))
-					if id, _ := entry["runId"].(string); id != "" {
-						if name := quickRunNamesByID[id]; name != "" {
-							entry["run"] = name
-						}
-					}
-					// http-request 的 header_* 值是凭据，导出时脱敏（与既有请求头脱敏一致）。
-					if uses, _ := entry["uses"].(string); uses != "http-request" {
-						continue
-					}
-					if with, ok := entry["with"].(map[string]any); ok {
-						for key := range with {
-							if strings.HasPrefix(key, "header_") {
-								with[key] = secretredaction.Marker
-							}
-						}
-					}
-				}
-			}
-			refresh(flow.Nodes)
-			refresh(flow.Post)
-			if encoded, err := json.Marshal(flow); err == nil {
-				fields["flow"] = encoded
-			}
-		}
-	}
 	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return config
@@ -396,17 +346,13 @@ func annotateCustomDashboardQuickRunRefs(config json.RawMessage, quickRunNamesBy
 	return encoded
 }
 
-// remapCustomDashboardQuickRunRefs 在导入时把快捷执行项引用重映射到本机 ID。
-// actions：本机 ID 仍然有效则保留，否则按 quickRunName 解析，未匹配则丢弃该
-// 操作（与网站监控未匹配丢弃的先例一致）；flow：节点/post 按 run 名称解析，
-// 任一无法解析即返回错误拒绝导入（DAG 不允许缺节点）。
-func remapCustomDashboardQuickRunRefs(config json.RawMessage, quickRunIDs, quickRunIDsByName map[string]string) (json.RawMessage, error) {
+func remapCustomDashboardQuickRunRefs(config json.RawMessage, quickRunIDs, quickRunIDsByName map[string]string) json.RawMessage {
 	if len(config) == 0 {
-		return config, nil
+		return config
 	}
 	fields := map[string]json.RawMessage{}
 	if err := json.Unmarshal(config, &fields); err != nil {
-		return config, nil
+		return config
 	}
 	if raw, present := fields["actions"]; present {
 		var actions []map[string]any
@@ -441,57 +387,11 @@ func remapCustomDashboardQuickRunRefs(config json.RawMessage, quickRunIDs, quick
 			}
 		}
 	}
-	if raw, present := fields["flow"]; present {
-		var flow struct {
-			Nodes []map[string]any `json:"nodes"`
-			Post  []map[string]any `json:"post"`
-		}
-		if err := json.Unmarshal(raw, &flow); err == nil {
-			var remap func([]map[string]any) error
-			remap = func(entries []map[string]any) error {
-				for _, entry := range entries {
-					if err := remap(nestedFlowPosts(entry)); err != nil {
-						return err
-					}
-					label, _ := entry["id"].(string)
-					if label == "" {
-						label, _ = entry["name"].(string)
-					}
-					id, _ := entry["runId"].(string)
-					if id != "" {
-						if _, ok := quickRunIDs[id]; ok {
-							continue
-						}
-					}
-					name, _ := entry["run"].(string)
-					if name == "" {
-						// script/uses 节点无快捷执行项引用，无需重映射。
-						continue
-					}
-					resolved, ok := quickRunIDsByName[name]
-					if !ok {
-						return fmt.Errorf("流程节点 %s 的快捷执行项 %q 未匹配", label, name)
-					}
-					entry["runId"] = resolved
-				}
-				return nil
-			}
-			if err := remap(flow.Nodes); err != nil {
-				return nil, err
-			}
-			if err := remap(flow.Post); err != nil {
-				return nil, err
-			}
-			if encoded, err := json.Marshal(flow); err == nil {
-				fields["flow"] = encoded
-			}
-		}
-	}
 	encoded, err := json.Marshal(fields)
 	if err != nil {
-		return config, nil
+		return config
 	}
-	return encoded, nil
+	return encoded
 }
 
 func (a *App) redirectCustomDashboardImportError(response http.ResponseWriter, request *http.Request, code string) {
@@ -518,15 +418,4 @@ func customDashboardImportError(code string) string {
 	default:
 		return ""
 	}
-}
-
-func nestedFlowPosts(entry map[string]any) []map[string]any {
-	var posts []map[string]any
-	list, _ := entry["post"].([]any)
-	for _, value := range list {
-		if post, ok := value.(map[string]any); ok {
-			posts = append(posts, post)
-		}
-	}
-	return posts
 }

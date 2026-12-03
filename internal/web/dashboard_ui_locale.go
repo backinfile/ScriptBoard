@@ -1,16 +1,13 @@
 package web
 
-import "strings"
-
 // Dashboard controls use the shared locale catalog; user-authored names remain unchanged.
 func init() {
 	for key, value := range map[string]localizedMessage{
-		"dashboard.flow.reference":                                            {"语法与连接安全说明", "Syntax and connection security"},
 		"quick_runs.param_definition":                                         {"参数定义", "Parameter definition"},
 		"dashboard.ui.custom_dashboards_0":                                    {"自定义面板", "Custom dashboards"},
 		"dashboard.ui.status_dashboard_1":                                     {"状态面板", "Status dashboard"},
 		"dashboard.ui.configuration_custom_dashboards_2":                      {"配置 / 自定义面板", "Configuration / Custom dashboards"},
-		"dashboard.ui.create_dashboards_for_api_data_quotas_website_stat_3":   {"集中展示数据与网站状态，并运行自定义流程。", "Create dashboards for API data, quotas, website status and workflows."},
+		"dashboard.ui.create_dashboards_for_api_data_quotas_website_stat_3":   {"集中展示数据与网站状态。", "Create dashboards for API data, quotas, website status."},
 		"dashboard.ui.new_dashboard_4":                                        {"新建面板", "New dashboard"},
 		"dashboard.ui.close_new_dashboard_5":                                  {"关闭新建面板", "Close new dashboard"},
 		"dashboard.ui.dashboard_settings_6":                                   {"面板设置", "Dashboard settings"},
@@ -57,7 +54,6 @@ func init() {
 		"dashboard.ui.value_47":                                               {"数值", "Value"},
 		"dashboard.ui.website_status_48":                                      {"网站状态", "Website status"},
 		"dashboard.ui.image_versions_49":                                      {"镜像版本", "Image versions"},
-		"dashboard.ui.flow_50":                                                {"流程", "Flow"},
 		"dashboard.ui.data_51":                                                {"数据", "Data"},
 		"dashboard.ui.this_dashboard_has_no_cards_to_export_52":               {"这个面板还没有可导出的节点。", "This dashboard has no cards to export."},
 		"dashboard.ui.cards_selected_53":                                      {"个节点已选择", "cards selected"},
@@ -68,7 +64,7 @@ func init() {
 		"dashboard.ui.close_import_58":                                        {"关闭导入节点配置", "Close import"},
 		"dashboard.ui.choose_a_scriptboard_json_export_then_select_cards_59":  {"选择由 ScriptBoard 导出的节点配置 JSON，再决定要导入其中哪些节点。所选节点会导入到当前面板。", "Choose a ScriptBoard JSON export, then select cards to add to this dashboard."},
 		"dashboard.ui.ai_generated_configuration_can_use_the_same_format_60":  {"也可以把 AI 生成的配置整理成同一格式导入，导入时会在服务端做完整校验。", "AI-generated configuration can use the same format. The server validates it on import."},
-		"dashboard.ui.download_configuration_reference_including_flow_ya_61":  {"下载配置格式说明（含流程 YAML）", "Download configuration reference (including flow YAML)"},
+		"dashboard.ui.download_configuration_reference":                       {"下载配置格式说明", "Download configuration reference"},
 		"dashboard.ui.choose_configuration_file_62":                           {"选择节点配置文件", "Choose configuration file"},
 		"dashboard.ui.maximum_2_mb_63":                                        {"最大 2 MB", "Maximum 2 MB"},
 		"dashboard.ui.exports_include_api_keys_and_authorization_headers_64":  {"导出文件会包含节点使用的 API Key 或 Authorization 请求头，请仅在可信环境中保存和传输。", "Exports include API keys and Authorization headers used by cards. Store and transfer them only in trusted environments."},
@@ -113,7 +109,6 @@ func init() {
 		"dashboard.ui.display_remaining_and_total_quota_103":                  {"显示剩余值与总额度", "Display remaining and total quota"},
 		"dashboard.ui.use_existing_website_monitoring_results_104":            {"索引已有网站监控结果", "Use existing website monitoring results"},
 		"dashboard.ui.query_multiple_registry_images_105":                     {"查询多个 Registry 镜像", "Query multiple Registry images"},
-		"dashboard.ui.orchestrate_tasks_in_dependency_order_106":              {"按依赖顺序编排快捷执行", "Orchestrate tasks in dependency order"},
 		"dashboard.ui.card_preview_107":                                       {"卡片预览", "Card preview"},
 		"dashboard.ui.current_value_108":                                      {"当前数值", "Current value"},
 		"dashboard.ui.utilization_109":                                        {"使用率", "Utilization"},
@@ -148,8 +143,6 @@ func init() {
 		"dashboard.ui.h_134":                                                  {"小时", "h"},
 		"dashboard.ui.website_monitoring_135":                                 {"网站监控", "Website monitoring"},
 		"dashboard.ui.create_a_website_monitor_first_136":                     {"请先创建网站监控。", "Create a website monitor first."},
-		"dashboard.ui.flow_configuration_yaml_137":                            {"流程配置（YAML）", "Flow configuration (YAML)"},
-		"dashboard.ui.choose_run_for_a_quick_run_with_overrides_paramete_138": {"节点三选一：run 填快捷执行项名称（可用 with 覆写参数）；script+language 内联脚本；uses 内置节点（git-sync、copy-files、http-request 等）。post 的 when 支持 on_success、on_failure、always。HTTP 节点支持明文与 TLS；显式设置 insecure_skip_verify=true 会跳过证书验证，存在中间人攻击风险。", "Choose run for a Quick Run (with overrides parameters), script+language for inline code, or uses for a built-in step. post supports on_success, on_failure and always. HTTP supports plaintext and TLS; insecure_skip_verify=true skips certificate checks and risks man-in-the-middle attacks."},
 		"dashboard.ui.download_reference_139":                                 {"下载格式说明", "Download reference"},
 		"dashboard.ui.action_buttons_140":                                     {"操作按钮", "Action buttons"},
 		"dashboard.ui.show_actions_on_the_card_actions_marked_public_app_141": {"在卡片上显示操作按钮；勾选「允许公开」的按钮会出现在公开可操作面板上。", "Show actions on the card. Actions marked public appear on dashboards that allow public actions."},
@@ -198,10 +191,6 @@ func init() {
 		"dashboard.ui.availability_184":                                       {"可用率", "Availability"},
 		"dashboard.ui.response_185":                                           {"响应", "Response"},
 		"dashboard.ui.no_website_monitors_selected_186":                       {"没有选择网站监控", "No website monitors selected"},
-		"dashboard.ui.run_flow_187":                                           {"运行流程", "Run flow"},
-		"dashboard.ui.execution_history_188":                                  {"执行历史", "Execution history"},
-		"dashboard.ui.recent_execution_outcomes_189":                          {"最近执行晴雨表", "Recent execution outcomes"},
-		"dashboard.ui.no_execution_history_190":                               {"暂无执行记录", "No execution history"},
 		"dashboard.ui.download_size_compressed_191":                           {"下载大小（压缩） ", "Download size (compressed) "},
 		"dashboard.ui.showing_the_previous_result_192":                        {"沿用上次结果", "Showing the previous result"},
 		"dashboard.ui.versions_not_available_yet_193":                         {"暂未获取版本", "Versions not available yet"},
@@ -225,8 +214,6 @@ func init() {
 		"dashboard.ui.type_211":                                               {"类型", "Type"},
 		"dashboard.ui.delete_212":                                             {"删除", "Delete"},
 		"dashboard.ui.error_213":                                              {"异常", "Error"},
-		"dashboard.flow.depends":                                              {"依赖", "Depends on"},
-		"dashboard.flow.never":                                                {"尚未执行", "Not run yet"},
 		"registry.scope_expand":                                               {"展开镜像清单", "Expand image list"},
 		"step_up.return_target":                                               {"验证后返回：", "Return after verification:"},
 		"step_up.return_hint":                                                 {"验证只恢复当前会话权限，不会自动执行其他操作。", "Verification restores session authorization; it does not execute another action."},
@@ -234,11 +221,4 @@ func init() {
 	} {
 		webMessages[key] = value
 	}
-}
-
-func dashboardFlowValidationMessage(locale webLocale, message string) string {
-	if locale != localeEnglishUS {
-		return message
-	}
-	return strings.NewReplacer("流程配置不能为空", "Flow configuration is required", "流程配置不是有效的 YAML：", "Invalid YAML: ", "快捷执行项名称解析未配置", "Quick Run name resolution is unavailable", "解析快捷执行项失败：", "Cannot resolve Quick Run: ", "流程至少需要一个节点", "The flow needs at least one node", "流程节点依赖存在循环", "The flow contains a dependency cycle", "每组 post 步骤最多 4 个", "Each post group supports at most 4 steps", "无效：需以小写字母或数字开头，仅含小写字母、数字、-、_，最长 40 字符", "is invalid: use up to 40 lowercase letters, digits, - or _, starting with a letter or digit", "无效：需以字母开头，仅含字母、数字、_，最长 32 字符", "is invalid: use up to 32 letters, digits or _, starting with a letter", "：名称需为 1-", ": name length must be 1-", " 个字符", " characters", " 需在 0-", " must be 0-", " 秒之间", " seconds", "不能引用自身", "cannot depend on itself", "引用了不存在的节点", "references a missing node", "仅支持", "only supports", "必须指定 run、script、uses 之一", "specify one of run, script or uses", "run、script、uses 只能选择一个", "choose only one of run, script or uses", "script 节点必须指定 language", "script requires language", "不是本平台支持的语言", "is not supported on this platform", "不是内置节点声明的输入", "is not a declared built-in input", "缺少必填输入", "missing required input", "快捷执行项", "Quick Run", "流程节点最多", "Maximum flow nodes:", "post 步骤最多", "Maximum post steps:", "post 步骤", "post step", "内置节点", "built-in step", "节点", "node", "不存在", "does not exist", "重复", "is duplicated", "未注册", "is not registered", "无效", "invalid", "最多", "at most", "参数名", "parameter name", "参数", "parameters", "的值最长", "value length limit:", "字符", "characters", " 个", " ", "：", ": ", "；", "; ").Replace(message)
 }

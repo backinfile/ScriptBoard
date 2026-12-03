@@ -36,18 +36,6 @@ var highlightDOSJS string
 //go:embed ui/assets/favicon.ico
 var scriptboardFaviconICO string
 
-//go:embed ui/assets/workflow-layout-worker.js
-var workflowWorkerJS string
-
-//go:embed ui/assets/workflow.js
-var workflowClientJS string
-
-//go:embed ui/assets/workflow.css
-var workflowCSS string
-
-//go:embed ui/assets/vendor/elk-0.12.0.js
-var elkJS string
-
 //go:embed ui/assets/vendor/xterm/xterm.js
 var xtermJS string
 

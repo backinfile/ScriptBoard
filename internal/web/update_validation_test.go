@@ -11,7 +11,7 @@ import (
 	updatepkg "scriptboard/internal/update"
 )
 
-func TestUpdateValidationResumesWorkflowRecoveryAfterCommit(t *testing.T) {
+func TestUpdateValidationResumesBackgroundWorkAfterCommit(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -61,9 +61,6 @@ func TestUpdateValidationResumesWorkflowRecoveryAfterCommit(t *testing.T) {
 	if !app.validation.Load() {
 		t.Fatal("expected the application to open in update validation mode")
 	}
-	if _, err := app.db.Exec("INSERT INTO workflow_runs (id, entry_id, status, snapshot, actor, created_at, updated_at) VALUES ('fixture', '', 'running', '{}', '{}', 0, 0)"); err != nil {
-		t.Fatal(err)
-	}
 	operation.Phase = updatepkg.PhaseCommitted
 	if err := updatepkg.SaveOperation(operation); err != nil {
 		t.Fatal(err)
@@ -75,11 +72,7 @@ func TestUpdateValidationResumesWorkflowRecoveryAfterCommit(t *testing.T) {
 	if app.validation.Load() {
 		t.Fatal("application did not leave update validation")
 	}
-	var status string
-	if err := app.db.QueryRow("SELECT status FROM workflow_runs WHERE id = 'fixture'").Scan(&status); err != nil {
-		t.Fatal(err)
-	}
-	if status != "needs_attention" {
-		t.Fatalf("workflow recovery did not run after commit: status=%q", status)
+	if app.externalReconcileStop == nil {
+		t.Error("background reconciliation did not start after the update")
 	}
 }

@@ -17,6 +17,8 @@ ScriptBoard is built for personal servers, small-team utility hosts, and interna
 
 ## Remote workspace
 
+The overview shows this machine and monitored SSH hosts. Edit hosts, identities, forwarding rules and sampling settings in a side drawer.
+
 In **Remote → Hosts → SSH identities**, create an identity, see linked hosts, rename it or replace its credentials. Switch to **SSH hosts** to add a host. Open a terminal or files from the host row. **More actions** includes connection testing, editing and the host’s forwarding rules. Import OpenSSH configuration, save terminal splits and insert snippets. Copy files directly between two hosts in the SFTP panes and follow progress in the browser. Compare your draft with the remote file if an edit conflicts. Open **Remote → SSH monitoring** to compare hosts. Select a host to configure sampling, mute alerts or inspect logs and processes. MySQL/MariaDB, Redis and PostgreSQL support direct access or an SSH jump host.
 
 **Remote → Port forwarding** shows the actual listener. To bind a port on your device, run `scriptboard forward --url <rule URL> --listen 127.0.0.1:3307` and enter the ticket when prompted. Use `--ca` to trust a private CA for WSS. Server-side local and SOCKS rules listen on ScriptBoard. Reverse rules listen on the SSH host. To open forwarded sites in a browser, set `SCRIPTBOARD_FORWARD_BASE_URL` (for example `https://sites.example.net`) and route its wildcard subdomains to ScriptBoard. Local development can use `*.localhost`.
@@ -32,7 +34,7 @@ The Web interface and CLI accept HTTP/WS or HTTPS/WSS. Databases and forwarded s
 - **Reuse tasks:** save scripts as Quick Runs with parameters, variables, timeouts, and five-field Cron schedules. Define run parameters to fill in before each start; scripts read them as `SCRIPTBOARD_PARAM_<NAME>` environment variables or reference them as `{{PARAM_<NAME>}}` in the arguments template.
 - **Observe the host:** inspect CPU, memory, storage, applications, Docker, Kubernetes, websites, and run history. Kubernetes external access, workloads, and nodes start collapsed, with manual refresh, auto refresh, and expand/collapse controls in one row. Filtering, searching, and sorting update only the workload section.
 - Kubernetes workloads show full image references (tags or digests) and the latest associated container start time. Use Columns to save visible columns in this browser; wide tables scroll horizontally.
-- **Build custom dashboards:** number, percentage, quota, key-value, website, registry, and flow-chart cards; attach action buttons to trigger Quick Runs or send HTTP requests straight from the browser; share a dashboard as private, public read-only, access-key operated, or anonymous operated, and move cards between instances with export/import.
+- **Build custom dashboards:** number, percentage, quota, key-value, website and registry cards; attach action buttons to trigger Quick Runs or send HTTP requests straight from the browser; share a dashboard as private, public read-only, access-key operated, or anonymous operated, and move cards between instances with export/import.
 - **Manage data connections:** back up and restore MySQL/MariaDB; inspect Redis health, key types, TTLs, and memory without mutation. Registry uses the same connection sidebar as the database page; browse namespaces and image versions, and preview cleanup before deletion.
 - **Manage image registries:** browse nested namespaces beside the image list, along with tags, compressed sizes, and version times. Click a namespace to filter its images; click the selected node again to expand or collapse its children. Connections switch between read-only and allow-changes modes; new connections default to read-only. Switch connections in the left-hand list and edit the current connection at the top right of the content area. Use Cleanup rules for bulk deletion or open an image for per-tag deletion.
 - **Keep boundaries visible:** use fixed roles, audit records, host-security checks, bounded external triggers, and signed updates.
@@ -130,7 +132,7 @@ Each External Interface function can independently require approval; the default
 
 ### Monitoring and connections
 
-ScriptBoard can show local resources, applications, Docker containers, multiple Kubernetes clusters, websites, and other ScriptBoard machines. Kubernetes monitoring includes declared NodePort, LoadBalancer, external IP, ExternalName, and Ingress entry points. Kubernetes connections start in observe-only mode; limited operations must be enabled explicitly.
+ScriptBoard can show local resources, applications, Docker containers, multiple Kubernetes clusters, websites, and monitored SSH hosts. Kubernetes monitoring includes declared NodePort, LoadBalancer, external IP, ExternalName, and Ingress entry points. Kubernetes connections start in observe-only mode; limited operations must be enabled explicitly.
 
 MySQL, Redis, Kubernetes, website, and model endpoints preserve the secure and plaintext modes supported by their protocols. Plaintext exposes credentials and data. Explicitly skipping certificate verification risks man-in-the-middle attacks; the UI preserves and warns about that choice.
 
@@ -273,19 +275,15 @@ Open **Resources → Git projects** to add a remote repository or register an ex
 
 Quick Runs use the current local script by default. Select Git projects in a Quick Run or its group to update them before running. Group projects update first. A failed update skips the script.
 
-## Workflows
-
-Open **Workflows** to arrange nodes, configure execution entries, and inspect run history. Import or export JSON from the editor menu; download the AI authoring guide and example from the Guide tab. Custom scripts are stored in ScriptBoard.
-
 Editable records support private notes of up to 500 characters. Registry connections default to read-only, with connection tests, image details and bulk-operation previews.
 
 Registry dashboard scans show progress and resume after a restart. New and leading versions are checked first; other displayed tags rotate over five rounds. Enable **Check all displayed versions every round** for a full check. Manual and scheduled refreshes share a per-registry request budget. Search the ScriptBoard log for `Registry scan completed` to see requests by type, HTTP time, and time spent waiting for the rate limit.
 
-Dashboard flows support node and global cleanup steps, parameterized Quick Runs, inline scripts and built-in operations with retained history. Public action buttons report run outcomes. Built-in HTTP supports HTTP/HTTPS; explicitly skipping certificate verification creates a man-in-the-middle risk. See the [dashboard configuration format](docs/DASHBOARD-CONFIG-FORMAT.md).
+Public action buttons report run outcomes. See the [dashboard configuration format](docs/DASHBOARD-CONFIG-FORMAT.md).
 
 Data cards support HTTP and HTTPS. To reach an internal API, enable **Allow private network access and custom ports** in the card settings. HTTPS verifies certificates by default. Skipping verification exposes the connection to man-in-the-middle attacks.
 
-Image versions are ordered newest first by creation time, with unknown dates last. Dashboards support localized controls, mobile editing and inline flow validation; expand the selected image scope before cleanup.
+Image versions are ordered newest first by creation time, with unknown dates last. Dashboards support localized controls, mobile editing; expand the selected image scope before cleanup.
 
 Dashboard registry cards group images by path prefix. Expand or collapse each level; this browser remembers the state separately for each card.
 

@@ -2542,7 +2542,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     }
     try {
       const action = formActionURL(form, submitter);
-      const result = await fetchDocument(action, { method: form.method, body: data, headers: form.querySelector("[name=flow_yaml]") ? {Accept: "application/json"} : {}, stepUpReturnFocus: submitter || form });
+      const result = await fetchDocument(action, { method: form.method, body: data, stepUpReturnFocus: submitter || form });
       if (submittingTaskState && taskPanelState !== submittingTaskState) return;
       if (!submittingTaskState && !form.isConnected) return;
       const fileConflict = result.document?.querySelector("main[data-file-conflict]");
@@ -2551,22 +2551,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
         ? result.document?.querySelector("main.confirmation-page")
         : null;
       if (confirmation && confirmDocumentAction(confirmation, form, submitter)) return;
-      // Keep YAML validation beside its input, preserving the draft and editor context.
-      if (result.response.status === 422 && form.querySelector('[name="flow_yaml"]') && result.text) {
-        let validation; try { validation = JSON.parse(result.text); } catch (_) {}
-        if (validation?.field === "flow_yaml") {
-          const input = form.querySelector('[name="flow_yaml"]');
-          let message = form.querySelector('[data-flow-validation]');
-          if (!message) { message = document.createElement("p"); message.dataset.flowValidation = ""; message.className = "page-error"; message.setAttribute("role", "alert"); message.id = "flow-validation-" + form.action.split("/").pop(); input.before(message); }
-          message.textContent = dashboardLocaleText("流程配置有误：", "Invalid flow configuration: ") + validation.message;
-          input.setAttribute("aria-invalid", "true"); input.setAttribute("aria-describedby", message.id); input.focus({preventScroll:true});
-          const line = Number(validation.line);
-          if (line > 0) { const rows = input.value.split("\n"); const start = rows.slice(0, line - 1).reduce((n,row)=>n+row.length+1,0); input.setSelectionRange(start, start+(rows[line-1]||"").length); }
-          message.scrollIntoView({block:"center"});
-          input.addEventListener("input", () => {message.remove(); input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");}, {once:true});
-          return;
-        }
-      }
       const responseMain = result.document?.querySelector("main");
       const refreshSelector = form.dataset.asyncRefresh;
       const isTaskValidation = result.response.status === 422 && responseMain &&
@@ -3594,9 +3578,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     const kicker = host.querySelector("[data-overview-drawer-kicker]");
     const title = host.querySelector("[data-overview-drawer-title]");
     const fullLink = host.querySelector("[data-overview-drawer-full]");
-    const form = host.querySelector("[data-overview-node-form]");
-    const formError = host.querySelector("[data-overview-node-form-error]");
-    const nodeDanger = host.querySelector("[data-overview-node-danger]");
     const content = host.querySelector("[data-overview-drawer-content]");
     if (!sheet || !content) return;
     let opener = null;
@@ -3613,19 +3594,12 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       if (restoreFocus && opener?.isConnected) opener.focus();
     };
 
-    const openDrawer = (mode, trigger) => {
+    const openDrawer = trigger => {
       opener = trigger;
-      const isForm = mode === "form";
-      if (kicker) kicker.textContent = isForm ? host.dataset.formKicker || "" : host.dataset.runsKicker || "";
-      if (title) title.textContent = isForm ? host.dataset.formTitle || "" : host.dataset.runsKicker || "";
-      if (fullLink) fullLink.hidden = isForm;
-      if (form) form.hidden = !isForm;
-      if (nodeDanger) nodeDanger.hidden = !isForm;
-      content.hidden = isForm;
-      if (isForm && formError) {
-        formError.hidden = true;
-        formError.textContent = "";
-      }
+      if (kicker) kicker.textContent = host.dataset.runsKicker || "";
+      if (title) title.textContent = host.dataset.runsKicker || "";
+      if (fullLink) fullLink.hidden = false;
+      content.hidden = false;
       host.setAttribute("aria-hidden", "false");
       host.classList.add("is-open");
       document.body.style.overflow = "hidden";
@@ -3669,46 +3643,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       }
     };
 
-    const submitNodeForm = async event => {
-      if (!form || event.target !== form) return;
-      event.preventDefault();
-      const submitButton = form.querySelector('button[type="submit"]');
-      if (submitButton) {
-        submitButton.disabled = true;
-        submitButton.setAttribute("aria-busy", "true");
-      }
-      const showError = message => {
-        if (!formError) return;
-        formError.textContent = message;
-        formError.hidden = false;
-      };
-      if (formError) {
-        formError.hidden = true;
-        formError.textContent = "";
-      }
-      try {
-        const result = await fetchDocument(form.action, {
-          method: "POST", body: new FormData(form), signal: controller.signal
-        });
-        if (result.response.ok) {
-          form.reset();
-          closeDrawer(false);
-          navigate(safeInternalURL(result.response.url, "/monitor"), true);
-          return;
-        }
-        const message = result.document?.querySelector(".page-error")?.textContent.trim() ||
-          result.text?.trim() || words().submitFailed;
-        showError(message);
-      } catch (error) {
-        if (error.name !== "AbortError") showError(words().submitFailed);
-      } finally {
-        if (submitButton) {
-          submitButton.disabled = false;
-          submitButton.removeAttribute("aria-busy");
-        }
-      }
-    };
-
     const onOverviewClick = event => {
       if (event.target.closest("[data-overview-drawer-close]")) {
         closeDrawer();
@@ -3732,18 +3666,11 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
         return;
       }
       if (link.closest("[data-overview-drawer]")) return;
-      const nodeFormPath = destination.pathname === "/monitor/nodes/new" ||
-        /^\/monitor\/nodes\/[^/]+\/edit$/.test(destination.pathname);
-      if (form && nodeFormPath) {
-        event.preventDefault();
-        openDrawer("form", link);
-        return;
-      }
       const runsTrigger = destination.pathname === "/history/runs" ||
         (destination.pathname.startsWith("/history/runs/") && link.closest("[data-active-runs]"));
       if (runsTrigger) {
         event.preventDefault();
-        openDrawer("runs", link);
+        openDrawer(link);
         loadRuns(destination.pathname + destination.search);
       }
     };
@@ -3774,11 +3701,9 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
 
     root.addEventListener("click", onOverviewClick);
     root.addEventListener("keydown", onOverviewKeydown);
-    form?.addEventListener("submit", submitNodeForm);
     cleanups.push(() => {
       root.removeEventListener("click", onOverviewClick);
       root.removeEventListener("keydown", onOverviewKeydown);
-      form?.removeEventListener("submit", submitNodeForm);
       controller.abort();
       closeDrawer(false);
     });
@@ -8355,8 +8280,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
   function initPage(options = {}) {
     const cleanups = [];
     cleanupPage = () => {
-      // 修复：软导航离开监控页时主动关闭流程卡片 SSE，避免订阅泄漏。
-      window.ScriptBoardDashboardFlows?.cleanup?.();
       cleanups.splice(0).forEach(cleanup => cleanup());
     };
     renderIcons();
@@ -8364,8 +8287,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     localizeTimes();
     initMarkdownPreview();
     initWorkbench(cleanups);
-    const workflowRoot = document.querySelector("[data-workflow]");
-    if (workflowRoot) loadScriptAsset("/assets/workflow.js", () => window.ScriptBoardWorkflow).then(init => { if (workflowRoot.isConnected) init(workflowRoot); });
     // Keep the jump dialog available after history navigation finishes replacing the listing.
     const fileJumpOpener = document.querySelector('[data-file-jump-open]');
     if (fileJumpOpener) fileJumpOpener.hidden = Boolean(options.deferFileJump);
@@ -8392,10 +8313,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     initLiveLog(cleanups);
     initStaticLogControls(cleanups);
     initRun(cleanups);
-    // 修复：软导航进入监控页后重新挂载流程卡片的 SSE 订阅，恢复最近运行的节点状态。
-    if (document.body.classList.contains("custom-dashboard-monitor")) {
-      window.ScriptBoardDashboardFlows?.init?.(document);
-    }
     initGroupedRecords(cleanups);
     const quickRunReorder = document.querySelector("[data-quick-run-reorder-url]");
     if (quickRunReorder) cleanups.push(initQuickRunReordering(quickRunReorder));
@@ -8727,11 +8644,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       openTask(event.state.taskURL || location.href, false);
       return;
     }
-    const workflow = document.querySelector("[data-workflow]");
-    if (location.pathname === "/workflow" && workflow?.restoreWorkflowTab) {
-      workflow.restoreWorkflowTab();
-      return;
-    }
     if (document.querySelector("[data-kubernetes-page]")?._restoreKubernetesSnapshot?.()) return;
     const navigationLink = mainNavigationLink(location.href, true);
     const databaseHistoryRegion = event.state?.regionSelector || (
@@ -8762,14 +8674,8 @@ document.addEventListener("change", function (event) {
   const type = select.value;
   const website = type === "website";
   const registry = type === "registry";
-  const flow = type === "flow";
-  form.querySelectorAll("[data-dashboard-http-field]").forEach((field) => { field.hidden = website || registry || flow; });
-  form.querySelectorAll("[data-dashboard-refresh-field]").forEach((field) => { field.hidden = website || flow; });
-  form.querySelectorAll("[data-dashboard-flow-field]").forEach((field) => {
-    field.hidden = !flow;
-    const input = field.querySelector("textarea");
-    if (input) input.required = flow;
-  });
+  form.querySelectorAll("[data-dashboard-http-field]").forEach((field) => { field.hidden = website || registry; });
+  form.querySelectorAll("[data-dashboard-refresh-field]").forEach((field) => { field.hidden = website; });
   form.querySelectorAll("[data-dashboard-card-types]").forEach((field) => {
     field.hidden = !field.dataset.dashboardCardTypes.split(",").includes(type);
     field.querySelectorAll("[data-dashboard-expression-required]").forEach((input) => {
@@ -8799,11 +8705,11 @@ document.addEventListener("change", function (event) {
     preview.hidden = preview.dataset.dashboardCardPreview !== type;
   });
   const testButton = form.querySelector("[data-dashboard-test-request]");
-  if (testButton) testButton.hidden = website || flow;
+  if (testButton) testButton.hidden = website;
   const testWorkbench = form.querySelector("[data-dashboard-test-workbench]");
-  if (testWorkbench) testWorkbench.hidden = website || flow;
+  if (testWorkbench) testWorkbench.hidden = website;
   const previewLabel = form.querySelector("[data-dashboard-preview-label]");
-  if (previewLabel) previewLabel.textContent = ({ number: "数值", percentage: "百分比", quota: "额度", website: "网站状态", registry: "镜像版本", flow: "流程" })[type] || "数值";
+  if (previewLabel) previewLabel.textContent = ({ number: "数值", percentage: "百分比", quota: "额度", website: "网站状态", registry: "镜像版本" })[type] || "数值";
 });
 
 document.addEventListener("change", function (event) {
@@ -9057,6 +8963,7 @@ async function renderDashboardImportSelection(input) {
     const nodes = bundle?.nodes;
     if (!Array.isArray(nodes) || nodes.length === 0 || nodes.length > 100) throw new Error("invalid nodes");
     nodes.forEach((node, index) => {
+      if (node?.type === "flow") return;
       const item = document.createElement("label");
       const checkbox = document.createElement("input");
       const text = document.createElement("span");
@@ -9072,8 +8979,14 @@ async function renderDashboardImportSelection(input) {
       item.append(checkbox, text);
       list.append(item);
     });
-    selection.hidden = false;
-    selectionPresent.disabled = false;
+    if (!list.childElementCount) {
+      const message = dashboardLocaleText("文件中没有可导入的卡片。", "This file contains no supported cards.");
+      input.setCustomValidity(message);
+      if (error) { error.hidden = false; error.querySelector("span:last-child").textContent = message; }
+    } else {
+      selection.hidden = false;
+      selectionPresent.disabled = false;
+    }
   } catch (_) {
     input.setCustomValidity("无法读取节点清单，请选择由 ScriptBoard 导出的 JSON 文件。");
     if (error) {
@@ -9529,259 +9442,6 @@ document.addEventListener("click", function (event) {
       bar.querySelector("[data-dashboard-key-row]").hidden = true;
       dashboardActionStatus(bar, dashboardLocaleText("密钥已保存，请再次点击操作按钮", "Key saved; click the action button again"));
     }
-  }
-});
-
-// 流程卡片：监控页「运行流程」按钮 + SSE 节点状态推进；
-// 页面加载时回放最近一次运行快照（运行状态只存内存，刷新后据此重建）。
-const dashboardFlowClock = (ms) => new Date(ms).toLocaleTimeString(document.documentElement.lang || undefined, { hour12: false });
-const dashboardFlowDuration = (ms) => `${(ms / 1000).toFixed(1)}s`;
-
-function applyDashboardFlowSnapshot(container, view) {
-  if (!view || !Array.isArray(view.nodes)) return;
-  view.nodes.forEach((node) => {
-    const pill = container.querySelector(`[data-flow-node="${CSS.escape(node.id)}"]`);
-    if (!pill) return;
-    pill.dataset.state = node.status;
-    // 有运行 ID 的节点可点击跳转到对应运行记录；无运行 ID（内置节点/未运行）保持纯展示。
-    const link = pill.querySelector("[data-flow-node-link]");
-    if (link) {
-      if (node.runId) {
-        link.href = `/history/runs/${encodeURIComponent(node.runId)}`;
-        link.title = dashboardLocaleText("查看运行记录", "View run record");
-      } else {
-        link.removeAttribute("href");
-        link.removeAttribute("title");
-      }
-    }
-    // 节点时间信息：运行中显示开始时刻，结束后显示「开始时刻 · 耗时」。
-    const duration = pill.querySelector("[data-flow-node-duration]");
-    if (duration) {
-      const parts = [];
-      if (node.startedAtMs > 0) parts.push(node.durationMs > 0 ? dashboardFlowClock(node.startedAtMs) : dashboardLocaleText(`开始于 ${dashboardFlowClock(node.startedAtMs)}`, `Started ${dashboardFlowClock(node.startedAtMs)}`));
-      if (node.durationMs > 0) parts.push(dashboardFlowDuration(node.durationMs));
-      duration.hidden = !parts.length;
-      duration.textContent = parts.join(" · ");
-    }
-    const message = pill.querySelector("[data-flow-node-message]");
-    if (message) {
-      message.hidden = !node.message;
-      if (node.message) message.textContent = node.message;
-    }
-  });
-  const posts = container.querySelector("[data-dashboard-flow-posts]");
-  if (posts) {
-    posts.replaceChildren();
-    if (Array.isArray(view.posts) && view.posts.length) {
-      view.posts.forEach((post) => {
-        const row = document.createElement("span");
-        row.className = "custom-dashboard-flow__post";
-        row.dataset.state = post.status;
-        const whenLabel = ({always:dashboardLocaleText("始终","always"),on_success:dashboardLocaleText("成功时","on success"),on_failure:dashboardLocaleText("失败时","on failure")})[post.when] || post.when;
-        row.textContent = post.durationMs > 0
-          ? `${post.nodeId ? post.nodeId + " / " : ""}${post.name}（${whenLabel}）· ${dashboardFlowDuration(post.durationMs)}`
-          : `${post.name}（${whenLabel}）`;
-        if (post.message) {
-          const note = document.createElement("small");
-          note.textContent = post.message;
-          row.append(note);
-        }
-        posts.append(row);
-      });
-      posts.hidden = false;
-    } else {
-      posts.hidden = true;
-    }
-  }
-  const status = container.querySelector("[data-dashboard-flow-status]");
-  if (!status) return;
-  // 结束后在状态行补充整体耗时。
-  const total = view.startedAtMs > 0 && view.finishedAtMs > 0 ? ` · ${dashboardFlowDuration(view.finishedAtMs - view.startedAtMs)}` : "";
-  if (view.finished && view.status && view.status !== "idle") {
-    status.hidden = false;
-    status.dataset.state = view.status;
-    status.textContent = (view.status === "succeeded"
-      ? dashboardLocaleText("流程执行成功", "Flow succeeded")
-      : dashboardLocaleText("流程执行失败", "Flow failed")) + total;
-  } else if (view.status === "running") {
-    status.hidden = false;
-    status.dataset.state = "running";
-    status.textContent = dashboardLocaleText("流程执行中…", "Flow running…");
-  } else {
-    status.hidden = true;
-  }
-}
-
-// 跟踪所有打开的 SSE 订阅，软导航离开页面时由主框架统一关闭。
-const dashboardFlowSources = new Set();
-
-function watchDashboardFlow(container) {
-  if (container._flowSource) container._flowSource.close();
-  const source = new EventSource(`/config/dashboard-cards/${encodeURIComponent(container.dataset.dashboardFlow)}/flow/events`);
-  container._flowSource = source;
-  dashboardFlowSources.add(source);
-  const forget = () => {
-    dashboardFlowSources.delete(source);
-    if (container._flowSource === source) container._flowSource = null;
-  };
-  source.addEventListener("flow", (event) => {
-    let view = null;
-    try {
-      view = JSON.parse(event.data);
-    } catch (_) {
-      return;
-    }
-    applyDashboardFlowSnapshot(container, view);
-    if (view.finished) {
-      source.close();
-      forget();
-      // 运行结束后刷新历史面板与「上次执行」。
-      loadDashboardFlowHistory(container);
-    }
-  });
-  source.onerror = () => {
-    source.close();
-    forget();
-  };
-}
-
-// 历史记录：上次执行信息 + 晴雨表 + 最近记录列表。
-const dashboardFlowStamp = (ms) => {
-  const date = new Date(ms);
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-};
-const dashboardFlowStateText = (state) => state === "succeeded"
-  ? dashboardLocaleText("成功", "Succeeded")
-  : dashboardLocaleText("失败", "Failed");
-
-function renderDashboardFlowHistory(container, entries) {
-  const list = container.querySelector("[data-dashboard-flow-history-list]");
-  const bars = container.querySelector("[data-dashboard-flow-bars]");
-  const empty = container.querySelector("[data-dashboard-flow-history-empty]");
-  const last = container.querySelector("[data-dashboard-flow-last]");
-  if (!list || !bars) return;
-  list.replaceChildren();
-  bars.replaceChildren();
-  const valid = entries.filter((entry) => entry && entry.startedAtMs > 0);
-  if (empty) empty.hidden = valid.length > 0;
-  if (last) {
-    // 上次执行：最新一条记录的时间、结果与耗时。
-    const latest = valid[0];
-    last.hidden = false;
-    if (!latest) last.textContent = dashboardLocaleText("尚未执行", "Not run yet");
-    if (latest) {
-      last.dataset.state = latest.status;
-      last.textContent = dashboardLocaleText("上次 ", "Last ") + dashboardFlowStamp(latest.startedAtMs)
-        + " · " + dashboardFlowStateText(latest.status)
-        + (latest.durationMs > 0 ? " · " + dashboardFlowDuration(latest.durationMs) : "");
-    }
-  }
-  // 晴雨表：左旧右新，高度按相对耗时缩放，tooltip 带时间与结果。
-  const maxDuration = Math.max(...valid.map((entry) => entry.durationMs || 0), 1);
-  valid.slice().reverse().forEach((entry) => {
-    const mark = document.createElement("span");
-    mark.className = "custom-dashboard-flow__bar-mark";
-    mark.dataset.state = entry.status;
-    const ratio = entry.durationMs > 0 ? Math.max(entry.durationMs / maxDuration, 0.25) : 0.25;
-    mark.style.height = `${Math.round(ratio * 100)}%`;
-    mark.title = `${dashboardFlowStamp(entry.startedAtMs)} · ${dashboardFlowStateText(entry.status)}${entry.durationMs > 0 ? ` · ${dashboardFlowDuration(entry.durationMs)}` : ""}`;
-    bars.append(mark);
-  });
-  valid.forEach((entry) => {
-    const row = document.createElement("li");
-    row.dataset.state = entry.status;
-    const dot = document.createElement("i");
-    dot.setAttribute("aria-hidden", "true");
-    const time = document.createElement("time");
-    time.textContent = dashboardFlowStamp(entry.startedAtMs);
-    const state = document.createElement("span");
-    state.textContent = dashboardFlowStateText(entry.status) + (entry.durationMs > 0 ? ` · ${dashboardFlowDuration(entry.durationMs)}` : "");
-    row.append(dot, time, state);
-    if (entry.triggeredBy) {
-      const actor = document.createElement("span");
-      actor.className = "custom-dashboard-flow__history-actor";
-      actor.textContent = entry.triggeredBy;
-      row.append(actor);
-    }
-    list.append(row);
-  });
-}
-
-async function loadDashboardFlowHistory(container) {
-  try {
-    const response = await fetch(`/config/dashboard-cards/${encodeURIComponent(container.dataset.dashboardFlow)}/flow/history`, { cache: "no-store" });
-    if (!response.ok) return;
-    const payload = await response.json().catch(() => ({}));
-    renderDashboardFlowHistory(container, Array.isArray(payload.entries) ? payload.entries : []);
-  } catch (_) { /* 历史加载失败不影响主状态 */ }
-}
-
-// 主框架 initPage 在软导航后调用 init 重建订阅，cleanupPage 调用 cleanup 关闭订阅。
-window.ScriptBoardDashboardFlows = {
-  init(root) {
-    root.querySelectorAll("[data-dashboard-flow]").forEach((container) => {
-      watchDashboardFlow(container);
-      loadDashboardFlowHistory(container);
-    });
-  },
-  cleanup() {
-    dashboardFlowSources.forEach((source) => source.close());
-    dashboardFlowSources.clear();
-  },
-};
-
-if (document.body.classList.contains("custom-dashboard-monitor")) {
-  window.ScriptBoardDashboardFlows.init(document);
-}
-
-document.addEventListener("click", async function (event) {
-  // 历史图标按钮：开关历史面板并在打开时加载记录；点击面板外部时关闭。
-  const historyButton = event.target.closest("[data-dashboard-flow-history]");
-  if (historyButton) {
-    const container = historyButton.closest("[data-dashboard-flow]");
-    const panel = container?.querySelector("[data-dashboard-flow-history-panel]");
-    if (panel) {
-      panel.hidden = !panel.hidden;
-      if (!panel.hidden) loadDashboardFlowHistory(container);
-    }
-    return;
-  }
-  if (!event.target.closest("[data-dashboard-flow-history-panel]")) {
-    document.querySelectorAll("[data-dashboard-flow-history-panel]:not([hidden])").forEach((panel) => { panel.hidden = true; });
-  }
-  const button = event.target.closest("[data-dashboard-flow-run]");
-  if (!button) return;
-  const container = button.closest("[data-dashboard-flow]");
-  if (!container) return;
-  if (container.dataset.flowConfirm && !(await window.ScriptBoardActionDialog({message: dashboardLocaleText("流程包含需要确认的节点，确定运行？", "This flow contains nodes marked for confirmation. Run it?"), returnFocus: button}))) return;
-  const status = container.querySelector("[data-dashboard-flow-status]");
-  const show = (state, text) => {
-    if (!status) return;
-    status.hidden = false;
-    status.dataset.state = state;
-    status.textContent = text;
-  };
-  button.disabled = true;
-  try {
-    const response = await fetch(`/config/dashboard-cards/${encodeURIComponent(container.dataset.dashboardFlow)}/flow/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ csrf_token: container.dataset.csrfToken || "" }).toString(),
-    });
-    if (response.ok) {
-      watchDashboardFlow(container);
-    } else if (response.status === 409) {
-      // 已有运行：转为关注当前这次运行的推送。
-      show("running", dashboardLocaleText("已有流程正在运行", "A flow run is already active"));
-      watchDashboardFlow(container);
-    } else {
-      show("failed", dashboardLocaleText("无法启动流程", "Unable to start the flow"));
-    }
-  } catch (_) {
-    show("failed", dashboardLocaleText("请求失败，请检查网络", "Request failed; check the network"));
-  } finally {
-    button.disabled = false;
   }
 });
 

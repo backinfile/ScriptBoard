@@ -11,7 +11,6 @@ import (
 	"scriptboard/internal/customdashboard"
 	"scriptboard/internal/customtab"
 	"scriptboard/internal/externaltrigger"
-	"scriptboard/internal/fleetstatus"
 	"scriptboard/internal/gitproject"
 	"scriptboard/internal/mcpaccess"
 	"scriptboard/internal/mysqlmanager"
@@ -20,7 +19,6 @@ import (
 	storesqlite "scriptboard/internal/store/sqlite"
 	"scriptboard/internal/websitemonitor"
 	"scriptboard/internal/workbench"
-	"scriptboard/internal/workflow"
 )
 
 // Options supplies the application-specific capabilities needed by legacy
@@ -50,12 +48,10 @@ func Apply(db *sql.DB, schemaVersion int, options Options) error {
 	}{
 		{name: "SQLite", statements: baseSchemaStatements},
 		{name: "Remote workspace", statements: remoteworkspace.SchemaStatements},
-		{name: "Workflow SQLite", statements: workflow.SchemaStatements},
 		{name: "Git project SQLite", statements: gitproject.SchemaStatements},
 		{name: "Inspiration space SQLite", statements: workbench.SchemaStatements},
 		{name: "Website Monitor SQLite", statements: websitemonitor.SchemaStatements},
 		{name: "External Interface SQLite", statements: externaltrigger.SchemaStatements},
-		{name: "Fleet status SQLite", statements: fleetstatus.SchemaStatements},
 		{name: "MySQL management SQLite", statements: mysqlmanager.SchemaStatements},
 		{name: "Redis management SQLite", statements: redismanager.SchemaStatements},
 		{name: "custom dashboard SQLite", statements: customdashboard.SchemaStatements},
@@ -683,7 +679,7 @@ func Apply(db *sql.DB, schemaVersion int, options Options) error {
 var recordNoteTables = []string{
 	"users", "quick_run_groups", "quick_runs", "schedule_groups", "schedules",
 	"file_quick_access_pins", "website_monitors", "external_trigger_groups",
-	"external_trigger_keys", "external_trigger_entries", "fleet_peers",
+	"external_trigger_keys", "external_trigger_entries",
 	"mysql_instances", "mysql_backup_plans", "redis_instances",
 	"custom_dashboards", "custom_dashboard_cards", "custom_tabs", "kubernetes_connection",
 }

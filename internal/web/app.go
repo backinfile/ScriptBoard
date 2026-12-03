@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"scriptboard/internal/identity"
 	"scriptboard/internal/resourcelimits"
 	"scriptboard/internal/store/memorysettings"
@@ -48,7 +47,6 @@ import (
 	"scriptboard/internal/customtab"
 	"scriptboard/internal/externalapproval"
 	"scriptboard/internal/externaltrigger"
-	"scriptboard/internal/fleetstatus"
 	"scriptboard/internal/gitproject"
 	"scriptboard/internal/hostfiles"
 	"scriptboard/internal/hostsecurity"
@@ -84,7 +82,6 @@ import (
 	"scriptboard/internal/variables"
 	"scriptboard/internal/websitemonitor"
 	"scriptboard/internal/workbench"
-	"scriptboard/internal/workflow"
 )
 
 const initialPasswordFilename = "initial-admin-password"
@@ -113,7 +110,7 @@ const boundedFormReadTimeout = 30 * time.Second
 
 // The source files used to generate the CSS and JS bundles are only needed by tests.
 //
-//go:embed ui/templates/* ui/assets/workflow-ai-guide.md ui/assets/workflow-runner.py ui/assets/dashboard-config-format.md
+//go:embed ui/templates/* ui/assets/dashboard-config-format.md
 var runtimeFiles embed.FS
 
 func mustWebAsset(path string) string {
@@ -490,8 +487,6 @@ type Config struct {
 	SecurityEventTokenFile          string
 	SecurityEventAllowPrivate       bool
 	SecurityEventClient             *http.Client
-	FleetStatusClient               *http.Client
-	FleetStatusInterval             time.Duration
 	NotificationEmailRelayEndpoint  string
 	NotificationEmailRecipient      string
 	NotificationEmailRelayTokenFile string
@@ -583,7 +578,6 @@ type App struct {
 	remoteMaintenanceRelease  func()
 	remoteAccess              remoteAccessStore
 	gitJobs                   *gitJobs
-	workflowEngine            *workflow.Engine
 	memorySettingsMu          sync.Mutex
 	activeMemory              resourcelimits.Memory
 	memoryBroker              *privilegebroker.Client
@@ -608,7 +602,6 @@ type App struct {
 	runControl                *runcontrol.Controller
 	scheduler                 *scheduler.Manager
 	hostStatus                *hoststatus.Monitor
-	fleetStatus               *fleetstatus.Manager
 	hostSecurity              hostsecurity.Service
 	securityHistory           *securitybaseline.HistoryStore
 	serviceLogs               servicelogs.Reader
@@ -622,7 +615,6 @@ type App struct {
 	shellStatusCache          *shellStatusCache
 	websiteMonitor            *websitemonitor.Manager
 	customDashboards          *customdashboard.Manager
-	dashboardFlowRunner       *customdashboard.FlowRunner
 	customTabs                *customtab.Manager
 	customTabChallengeMu      sync.Mutex
 	customTabChallenges       map[string]customTabChallenge
@@ -1009,16 +1001,6 @@ func Open(config Config) (*App, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	application.fleetStatus, err = fleetstatus.New(fleetstatus.Options{
-		DB: db, SecretStore: credentialStore, Client: config.FleetStatusClient, Interval: config.FleetStatusInterval,
-	})
-	if err != nil {
-		application.hostStatus.Close()
-		application.scheduler.Close()
-		application.runs.Close()
-		_ = db.Close()
-		return nil, fmt.Errorf("initialize ScriptBoard node observation: %w", err)
-	}
 	applicationProbe := config.ApplicationProbe
 	if applicationProbe == nil {
 		applicationProbe = appstatus.NewSystemProbe()
@@ -1082,16 +1064,6 @@ func Open(config Config) (*App, error) {
 			return false, err
 		}
 		return exists, nil
-	}, QuickRunByName: func(ctx context.Context, name string) (string, bool, error) {
-		var id string
-		err := db.QueryRowContext(ctx, `SELECT id FROM quick_runs WHERE name=? ORDER BY sort_order, created_at LIMIT 1`, name).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", false, nil
-		}
-		if err != nil {
-			return "", false, err
-		}
-		return id, true, nil
 	}})
 	if err != nil {
 		application.websiteMonitor.Close()
@@ -1102,77 +1074,6 @@ func Open(config Config) (*App, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize custom dashboards: %w", err)
 	}
-	// flow 卡片编排器：run 节点经 runcontrol 启动、script 节点经 runmanager 一次性执行、
-	// uses 节点经认证的 Runner 通道执行；轮询 runmanager 状态。节点重叠冲突视为失败
-	// （ConfirmOverlap 固定为 true，流程是用户显式编排的）。
-	// 卡片工作区在 stateRoot/flow-workspaces/<cardID> 下，属应用自管目录：
-	// 路径由服务端生成而非用户输入，故直接构造 PreparedDirectory，不走 hostfiles 准入。
-	flowWorkspaceRoot := filepath.Join(stateRoot, "flow-workspaces")
-	application.dashboardFlowRunner = customdashboard.NewFlowRunner(customdashboard.FlowRunnerOptions{
-		HistoryPath: filepath.Join(stateRoot, "flow-history.json"),
-		Start: func(ctx context.Context, cardID string, node customdashboard.FlowNode, actor customdashboard.FlowActor) (string, error) {
-			if node.RunID != "" {
-				started, startErr := application.runControl.Start(ctx, runcontrol.StartRequest{QuickRunID: node.RunID, ParamValues: node.With, ConfirmOverlap: true, Actor: runcontrol.Actor{UserID: actor.UserID, Username: actor.Username, Role: identity.Role(actor.Role)}})
-				if startErr != nil {
-					return "", startErr
-				}
-				if started.Conflict != "" {
-					return "", errors.New("快捷执行项已有活动运行")
-				}
-				return started.RunID, nil
-			}
-			// script 节点：一次性执行，工作目录即卡片工作区；with 以 SCRIPTBOARD_PARAM_<大写KEY> 注入，
-			// 另注入 SCRIPTBOARD_FLOW_WORKSPACE 便于脚本拼绝对路径。
-			extension, source := ".sbflow", ""
-			if node.Uses != "" {
-				encoded, err := json.Marshal(runmanager.BuiltinJob{Uses: node.Uses, With: node.With})
-				if err != nil {
-					return "", err
-				}
-				source = string(encoded)
-			} else {
-				language, err := quickrun.PlatformLanguage(runtime.GOOS, node.Language)
-				if err != nil {
-					return "", err
-				}
-				extension, source = language.Extension, node.Script
-			}
-			workspace, err := runmanager.PrepareFlowWorkspace(flowWorkspaceRoot, cardID)
-			if err != nil {
-				return "", err
-			}
-			info, statErr := os.Stat(workspace)
-			if statErr != nil {
-				return "", statErr
-			}
-			prepared := hostfiles.PreparedDirectory{Path: workspace, Info: info}
-			extraEnv := make([]string, 0, len(node.With)+1)
-			extraEnv = append(extraEnv, "SCRIPTBOARD_FLOW_WORKSPACE="+workspace)
-			for key, value := range node.With {
-				extraEnv = append(extraEnv, quickrun.ParamEnvName(key)+"="+value)
-			}
-			return application.runs.StartOneTime(runmanager.OneTimeStartRequest{
-				SourceType: "dashboard-flow", SourceName: node.Name, SourceID: cardID + "/" + node.ID,
-				WorkingDirectory: prepared.Path, Extension: extension, Source: source,
-				TimeoutSeconds: node.Timeout, ExtraEnv: extraEnv,
-				AuditSource:       "dashboard-flow:" + cardID,
-				InitiatorUserID:   actor.UserID,
-				InitiatorUsername: actor.Username,
-				InitiatorRole:     actor.Role,
-				PreparedDirectory: &prepared,
-			})
-		},
-		Status: func(_ context.Context, runID string) (string, error) {
-			run, getErr := application.runs.GetMetadata(runID)
-			if getErr != nil {
-				return "", getErr
-			}
-			return run.Status, nil
-		},
-		Stop: func(_ context.Context, runID string) error {
-			return application.runs.Stop(runID)
-		},
-	})
 	application.customTabs, err = customtab.New(customtab.Options{DB: db, SecretStore: credentialStore})
 	if err != nil {
 		application.customDashboards.Close()
@@ -1211,13 +1112,11 @@ func Open(config Config) (*App, error) {
 	})
 	application.shellStatusCache = newShellStatusCache(5*time.Second, time.Now, application.loadShellStatus)
 	application.handler = application.routes()
-	application.workflowEngine = &workflow.Engine{Repository: workflow.Repository{DB: application.db}, Executor: workflowExecutor{application}}
 	localMySQL := config.MySQLBackend == nil
 	if validating {
 		application.updateValidationWG.Go(func() { application.monitorUpdateValidation(validationID, localMySQL) })
-	} else if err := application.startBackgroundWork(localMySQL); err != nil {
-		_ = application.Close()
-		return nil, err
+	} else {
+		application.startBackgroundWork(localMySQL)
 	}
 	go application.monitorUpdateResults()
 	auditCheckpointContext, auditCheckpointStop := context.WithCancel(context.Background())
@@ -1336,15 +1235,11 @@ func (a *App) endUpdateMaintenance() {
 }
 
 // Normal startup and a successful update must bring up the same workers.
-func (a *App) startBackgroundWork(localMySQL bool) error {
+func (a *App) startBackgroundWork(localMySQL bool) {
 	if a.remoteLocal != nil {
 		a.remoteLocal.Start()
 	}
-	if err := a.workflowEngine.Start(a.updateContext); err != nil {
-		return fmt.Errorf("initialize workflow: %w", err)
-	}
 	a.hostStatus.Start(a.updateContext)
-	a.fleetStatus.Start(a.updateContext)
 	a.applicationStatus.Start(a.updateContext)
 	a.kubernetesStatus.Start(a.updateContext)
 	if localMySQL {
@@ -1373,7 +1268,6 @@ func (a *App) startBackgroundWork(localMySQL bool) error {
 	a.externalReconcileWG.Add(1)
 	go a.monitorExternalInvocationReconciliation(externalContext)
 	a.updates.Start(a.updateContext)
-	return nil
 }
 
 func (a *App) monitorUpdateValidation(operationID string, localMySQL bool) {
@@ -1390,9 +1284,7 @@ func (a *App) monitorUpdateValidation(operationID string, localMySQL bool) {
 			}
 			switch operation.Phase {
 			case updatepkg.PhaseCommitted, updatepkg.PhaseRolledBack, updatepkg.PhaseFailedSafe:
-				if err := a.startBackgroundWork(localMySQL); err != nil {
-					continue
-				}
+				a.startBackgroundWork(localMySQL)
 				a.runs.LeaveMaintenance()
 				a.scheduler.Resume()
 				a.customDashboards.Start()
@@ -1774,9 +1666,6 @@ func (a *App) Close() error {
 	if a.gitJobs != nil {
 		a.gitJobs.close()
 	}
-	if a.workflowEngine != nil {
-		a.workflowEngine.Close()
-	}
 	if a.externalReconcileStop != nil {
 		a.externalReconcileStop()
 		a.externalReconcileWG.Wait()
@@ -1796,9 +1685,6 @@ func (a *App) Close() error {
 	if a.hostStatus != nil {
 		a.hostStatus.Close()
 	}
-	if a.fleetStatus != nil {
-		a.fleetStatus.Close()
-	}
 	if a.applicationStatus != nil {
 		a.applicationStatus.Close()
 	}
@@ -1810,9 +1696,6 @@ func (a *App) Close() error {
 	}
 	if a.customDashboards != nil {
 		a.customDashboards.Close()
-	}
-	if a.dashboardFlowRunner != nil {
-		a.dashboardFlowRunner.Close()
 	}
 	if a.scheduler != nil {
 		a.scheduler.Close()
@@ -2178,12 +2061,11 @@ type overviewResponse struct {
 }
 
 type fleetOverviewNodeView struct {
-	ID, Name, Endpoint, State string
-	Local                     bool
-	Overview                  hoststatus.Overview
-	LastSeenAt                time.Time
-	HostUptime                time.Duration
-	ActiveRuns                int
+	ID, Name, State string
+	Overview        hoststatus.Overview
+	LastSeenAt      time.Time
+	HostUptime      time.Duration
+	ActiveRuns      int
 }
 
 type overviewPageView struct {
@@ -2192,9 +2074,7 @@ type overviewPageView struct {
 	Locale                   webLocale
 	Fleet, LocalDetail       bool
 	CanManage                bool
-	CSRFToken                string
-	Nodes                    []fleetOverviewNodeView
-	SelectedPeer             *fleetstatus.Peer
+	LocalNode                fleetOverviewNodeView
 }
 
 func validOverviewRange(value string) bool {
@@ -2237,15 +2117,13 @@ func (a *App) loadOverview(request *http.Request, selectedRange string) (overvie
 	return response, nil
 }
 
-func (a *App) loadCurrentOverview(includeRuns bool) (overviewResponse, error) {
+func (a *App) loadCurrentOverview() (overviewResponse, error) {
 	response := overviewResponse{Overview: a.hostStatus.Current()}
-	if includeRuns {
-		runs, err := a.activeOverviewRuns()
-		if err != nil {
-			return overviewResponse{}, err
-		}
-		response.ActiveRuns = runs
+	runs, err := a.activeOverviewRuns()
+	if err != nil {
+		return overviewResponse{}, err
 	}
+	response.ActiveRuns = runs
 	overviewDurations(&response)
 	return response, nil
 }
@@ -2267,72 +2145,34 @@ func (a *App) overviewPage(response http.ResponseWriter, request *http.Request) 
 	if selectedNode == "" && request.URL.Query().Get("tab") != "" {
 		selectedNode = "local"
 	}
-	local, err := a.loadCurrentOverview(true)
+	local, err := a.loadCurrentOverview()
 	if err != nil {
 		http.Error(response, "无法读取宿主状态："+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	peers, err := a.fleetStatus.ListPeers(request.Context())
-	if err != nil {
-		http.Error(response, "无法读取节点状态："+err.Error(), http.StatusInternalServerError)
+	if selectedNode != "" && selectedNode != "local" {
+		http.NotFound(response, request)
 		return
-	}
-	nodes := make([]fleetOverviewNodeView, 0, len(peers)+1)
-	nodes = append(nodes, fleetNodeView("local", webText(resolveWebLocale(request), "fleet.local_node"), "", true, local.Overview, local.Overview.CollectedAt, "", len(local.ActiveRuns)))
-	now := time.Now().UTC()
-	for _, peer := range peers {
-		node := fleetNodeView(peer.ID, peer.Name, peer.Endpoint, false, peer.Overview, peer.LastSeenAt, peer.LastError, 0)
-		if !peer.Online(now) {
-			node.State = "offline"
-		}
-		nodes = append(nodes, node)
-	}
-
-	view := local
-	localDetail := selectedNode == "local"
-	var selectedPeer *fleetstatus.Peer
-	if selectedNode != "" && !localDetail {
-		peer, peerErr := a.fleetStatus.Peer(request.Context(), selectedNode)
-		if peerErr != nil {
-			if errors.Is(peerErr, sql.ErrNoRows) {
-				http.NotFound(response, request)
-				return
-			}
-			http.Error(response, "无法读取节点状态："+peerErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		selectedPeer = &peer
-		view = overviewResponse{Overview: peer.Overview}
-		overviewDurations(&view)
-		// Remote fleet snapshots intentionally omit host paths, interfaces, devices,
-		// Runs, and history, so stale detail URLs fall back to the useful summary.
-		if tab == "details" {
-			tab = "summary"
-		}
 	}
 	current := request.Context().Value(sessionContextKey).(session)
 	locale := resolveWebLocale(request)
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = overviewTemplate.Execute(response, overviewPageView{
-		overviewResponse: view, Range: selectedRange, Tab: tab, SelectedNode: selectedNode,
-		Locale: locale, Fleet: selectedNode == "", LocalDetail: localDetail,
-		CanManage: identity.Allows(current.role, identity.PermissionManageOperations), CSRFToken: current.csrfToken, Nodes: nodes, SelectedPeer: selectedPeer,
+		overviewResponse: local, Range: selectedRange, Tab: tab, SelectedNode: selectedNode,
+		Locale: locale, Fleet: selectedNode == "", LocalDetail: selectedNode == "local",
+		CanManage: identity.Allows(current.role, identity.PermissionManageOperations), LocalNode: localOverviewNode(webText(locale, "fleet.local_node"), local),
 	})
 }
 
-func fleetNodeView(id, name, endpoint string, local bool, overview hoststatus.Overview, lastSeen time.Time, lastError string, activeRuns int) fleetOverviewNodeView {
+func localOverviewNode(name string, local overviewResponse) fleetOverviewNodeView {
 	state := "current"
-	if lastError != "" || overview.Stale || lastSeen.IsZero() {
+	if local.Stale || local.CollectedAt.IsZero() {
 		state = "offline"
-	} else if len(overview.Errors) > 0 || len(overview.Current.Errors) > 0 {
+	} else if len(local.Errors) != 0 || len(local.Current.Errors) != 0 {
 		state = "attention"
 	}
-	uptime := time.Duration(0)
-	if !overview.Facts.BootedAt.IsZero() {
-		uptime = time.Since(overview.Facts.BootedAt)
-	}
-	return fleetOverviewNodeView{ID: id, Name: name, Endpoint: endpoint, State: state, Local: local, Overview: overview, LastSeenAt: lastSeen, HostUptime: uptime, ActiveRuns: activeRuns}
+	return fleetOverviewNodeView{ID: "local", Name: name, State: state, Overview: local.Overview, LastSeenAt: local.CollectedAt, HostUptime: local.HostUptime, ActiveRuns: len(local.ActiveRuns)}
 }
 
 func (a *App) overviewData(response http.ResponseWriter, request *http.Request) {
@@ -3808,7 +3648,7 @@ func (a *App) runDetails(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 	current := request.Context().Value(sessionContextKey).(session)
-	canManageExecution := identity.Allows(current.role, identity.PermissionManageExecution) && run.SourceType != "workflow"
+	canManageExecution := identity.Allows(current.role, identity.PermissionManageExecution) && !retiredRunSource(run.SourceType)
 	canStop := current.role == identity.RoleAdministrator || current.role == identity.RoleMaintainer ||
 		current.role == identity.RoleOperator && run.InitiatorUserID == current.userID
 	startedAt := run.CreatedAt

@@ -130,30 +130,6 @@ func TestCardActionsRequireQuickRunExistenceProbe(t *testing.T) {
 	}
 }
 
-func TestFlowCardTypeRequiresValidFlowConfig(t *testing.T) {
-	// B 阶段起 flow 卡片配置做完整校验：空配置与非对象配置均被拒绝。
-	manager := flowTestManager(t, map[string]string{"qr-a": "run-a"})
-	ctx := context.Background()
-	dashboard := createActionDashboard(t, manager)
-	config, err := manager.NormalizeFlowYAML(ctx, "version: 1\nflow:\n  nodes:\n    - {id: a, name: A, run: run-a}\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	card, err := manager.CreateCard(ctx, dashboard.ID, CardInput{Name: "发布流程", Type: CardFlow, Config: config})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := manager.CreateCard(ctx, dashboard.ID, CardInput{Name: "空流程", Type: CardFlow}); err == nil {
-		t.Fatal("flow card accepted empty config")
-	}
-	if _, err := manager.CreateCard(ctx, dashboard.ID, CardInput{Name: "坏流程", Type: CardFlow, Config: json.RawMessage(`[1]`)}); err == nil {
-		t.Fatal("flow card accepted non-object config")
-	}
-	if _, err := manager.RefreshCard(ctx, card.ID); err == nil {
-		t.Fatal("flow card must not go through data refresh")
-	}
-}
-
 func TestSetVisibilityLifecycleGeneratesAndDropsAccessKey(t *testing.T) {
 	manager := testManager(t)
 	ctx := context.Background()

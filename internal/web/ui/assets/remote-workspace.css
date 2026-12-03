@@ -155,32 +155,6 @@
 .rw-scroll {
   overflow: auto;
 }
-.rw dialog {
-  width: min(34rem, 92vw);
-  max-height: 85vh;
-  overflow: auto;
-  color: inherit;
-  background: var(--surface, #fff);
-  border: 1px solid var(--rw-rule);
-  border-radius: 12px;
-  padding: 22px;
-}
-.rw dialog::backdrop {
-  background: #15192466;
-}
-.rw dialog form,
-.rw-field {
-  display: grid;
-  gap: 6px;
-}
-.rw dialog form {
-  gap: 13px;
-}
-.rw dialog footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
 .rw pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -262,13 +236,11 @@
   margin: 0; padding: 0; border: 0; border-radius: 0; overflow: auto;
   background: var(--surface, #fff);
 }
-.rw dialog[open] {
-  animation: rw-open 0.15s ease-out;
-}
-@keyframes rw-open {
+.rw .rw-drawer[open] { animation: rw-drawer-enter var(--drawer-enter-transition); }
+@keyframes rw-drawer-enter {
   from {
     opacity: 0.5;
-    transform: translateY(5px);
+    transform: translateX(var(--drawer-offset));
   }
 }
 @media (max-width: 760px) {
@@ -296,7 +268,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rw dialog[open] {
+  .rw .rw-drawer[open] {
     animation: none;
   }
 }
@@ -445,3 +417,21 @@
   .rw-monitor-tools .rw-row-actions { justify-content: flex-start; }
   .rw-monitor-tools { gap: 12px; }
 }
+
+.rw .rw-drawer {
+  position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0;
+  width: min(560px, 100%); max-width: 100%; height: 100dvh; max-height: 100dvh;
+  box-sizing: border-box; color: var(--ink); background: var(--surface);
+  border: 0; border-left: 1px solid var(--rule); border-radius: 0; box-shadow: var(--overlay-shadow);
+}
+.rw .rw-drawer[open], .rw-drawer form { display: flex; flex-direction: column; overflow: hidden; }
+.rw .rw-drawer::backdrop { background: var(--overlay-scrim); }
+.rw-drawer .drawer-head { align-items: center; }
+.rw-drawer h2 { font-size: 1.06rem; overflow-wrap: anywhere; }
+.rw-drawer form { min-height: 0; flex: 1; margin: 0; }
+.rw-drawer .rw-field { display: grid; gap: 6px; }
+.rw-drawer .rw-field:has(input[type=checkbox]) { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
+.rw-drawer .drawer-foot { justify-content: flex-end; }
+/* A top-layer drawer occupies the viewport edge, including the page's reserved scrollbar gutter. */
+html:has(.rw-drawer[open]) { overflow: hidden; scrollbar-gutter: auto; }
+.rw-drawer select { appearance: auto; }

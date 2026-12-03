@@ -1,5 +1,7 @@
 # 工作流实施计划与交付范围
 
+此文档记录已移除的可视化工作流。
+
 更新：2026-09-10。
 
 ## 交互基准
@@ -76,7 +78,7 @@ Git 保留 URL 协议；Kubernetes 保留 kubeconfig/context/server 和显式跳
 
 本次环境中需求文档所列业务项目路径未全部可用，因此没有操作业务仓库、正式 Registry 或真实业务集群。实际集成使用独立 QA 仓库、镜像、k3d 集群和 Maven 示例。分布式执行机、定时工作流、审批、通知、多分支并行不属于本版实现。
 
-使用方式见 [工作流使用说明](WORKFLOW_USAGE.md)，验证证据见 [测试报告](WORKFLOW_IMPLEMENTATION_CHECKS.md)。
+使用方式见 原版使用说明，验证证据见 [测试报告](WORKFLOW_IMPLEMENTATION_CHECKS.md)。
 
 ## 分层布局与页面整理（2026-09-10）
 

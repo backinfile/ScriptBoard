@@ -10,10 +10,11 @@ import (
 )
 
 // 配置格式说明文档下载：需登录管理权限，以附件形式返回内嵌 Markdown，
-// 内容需同时覆盖导入导出 JSON 与流程 YAML 两部分说明。
+// 格式文档包含节点类型及可附加的操作。
 func TestDashboardConfigFormatDownload(t *testing.T) {
-	fixture := createFlowFixture(t, false)
-	response, err := fixture.client.Get(fixture.serverURL + "/config/dashboards/config-format")
+	root := t.TempDir()
+	client, base := authenticatedClient(t, filepath.Join(root, "managed"), filepath.Join(root, "state"))
+	response, err := client.Get(base + "/config/dashboards/config-format")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func TestDashboardConfigFormatDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, marker := range []string{"scriptboard.custom-dashboard-nodes", "config.flow", "on_failure"} {
+	for _, marker := range []string{"scriptboard.custom-dashboard-nodes", "config.actions", "browser_http"} {
 		if !strings.Contains(string(body), marker) {
 			t.Fatalf("downloaded doc missing marker %q", marker)
 		}

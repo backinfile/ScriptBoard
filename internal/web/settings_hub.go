@@ -28,7 +28,6 @@ func (a *App) settingsHubPage(response http.ResponseWriter, request *http.Reques
 		add("/settings/memory", "memory-stick", "memory_settings.title", "memory_settings.description", true)
 	case "integrations":
 		if navigation.CanManageSystem {
-			add("/settings/nodes", "key-round", "settings.node_tokens", "fleet.access_tokens_description", false)
 			add("/settings/embedding", "app-window", "embedding.title", "embedding.description", true)
 			add("/settings/notifications", "bell-ring", "settings.notification_status", "settings.notification_hint", false)
 		}

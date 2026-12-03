@@ -43,7 +43,7 @@ var SchemaStatements = []string{
 	)`,
 	`CREATE TABLE IF NOT EXISTS custom_dashboard_cards (
 		id TEXT PRIMARY KEY, dashboard_id TEXT NOT NULL REFERENCES custom_dashboards(id) ON DELETE CASCADE,
-		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', type TEXT NOT NULL CHECK(type IN ('number','percentage','quota','key_value','website','registry','flow')),
+		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', type TEXT NOT NULL CHECK(type IN ('number','percentage','quota','key_value','website','registry')),
 		source_url TEXT NOT NULL DEFAULT '', headers_json TEXT NOT NULL DEFAULT '{}',
 		value_path TEXT NOT NULL DEFAULT '', secondary_path TEXT NOT NULL DEFAULT '', formula TEXT NOT NULL DEFAULT '',
 		config_json TEXT NOT NULL DEFAULT '{}', refresh_seconds INTEGER NOT NULL DEFAULT 60,
@@ -73,7 +73,6 @@ const (
 	CardKeyValue   CardType = "key_value"
 	CardWebsite    CardType = "website"
 	CardRegistry   CardType = "registry"
-	CardFlow       CardType = "flow"
 )
 
 type DashboardInput struct {
@@ -138,9 +137,6 @@ type Options struct {
 	// QuickRunExists 校验 quick_run 操作绑定的快捷执行项是否存在；
 	// 由调用方注入以保持包依赖单向。
 	QuickRunExists func(ctx context.Context, id string) (bool, error)
-	// QuickRunByName 按名称解析快捷执行项（flow 卡片 YAML 中的 run 字段）；
-	// 同样由调用方注入。
-	QuickRunByName func(ctx context.Context, name string) (id string, ok bool, err error)
 	Now            func() time.Time
 	Tick           time.Duration
 	Paused         bool
@@ -165,7 +161,6 @@ type Manager struct {
 	registry           RegistryConnections
 	vault              *secretstore.Store
 	quickRunExists     func(ctx context.Context, id string) (bool, error)
-	quickRunByName     func(ctx context.Context, name string) (id string, ok bool, err error)
 	now                func() time.Time
 	ctx                context.Context
 	cancel             context.CancelFunc
@@ -207,7 +202,7 @@ func New(options Options) (*Manager, error) {
 		options.Now = time.Now
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{db: options.DB, client: &client, registry: options.RegistryConnections, vault: options.SecretStore, quickRunExists: options.QuickRunExists, quickRunByName: options.QuickRunByName, now: options.Now, ctx: ctx, cancel: cancel, scanWake: make(chan struct{}, 1), scanning: make(map[string]*scanFlight), accessKeyFailures: map[string]*accessKeyAttempt{}}
+	m := &Manager{db: options.DB, client: &client, registry: options.RegistryConnections, vault: options.SecretStore, quickRunExists: options.QuickRunExists, now: options.Now, ctx: ctx, cancel: cancel, scanWake: make(chan struct{}, 1), scanning: make(map[string]*scanFlight), accessKeyFailures: map[string]*accessKeyAttempt{}}
 	if options.Tick <= 0 {
 		options.Tick = time.Minute
 	}
@@ -248,7 +243,7 @@ func (m *Manager) loop(tick time.Duration) {
 }
 func (m *Manager) refreshDue() {
 	_, incremental := m.registry.(registrymonitor.ScanReader)
-	rows, err := m.db.QueryContext(m.ctx, `SELECT id FROM custom_dashboard_cards WHERE type <> 'website' AND (type<>'registry' OR ?) AND (type='registry' OR source_url <> '') AND (last_attempt_at=0 OR last_attempt_at + refresh_seconds*1000000000 <= ?)`, !incremental, m.now().UnixNano())
+	rows, err := m.db.QueryContext(m.ctx, `SELECT id FROM custom_dashboard_cards WHERE type NOT IN ('website','flow') AND (type<>'registry' OR ?) AND (type='registry' OR source_url <> '') AND (last_attempt_at=0 OR last_attempt_at + refresh_seconds*1000000000 <= ?)`, !incremental, m.now().UnixNano())
 	if err != nil {
 		return
 	}
@@ -736,10 +731,10 @@ func (m *Manager) MoveCard(ctx context.Context, id string, direction int) (strin
 	}
 	defer transaction.Rollback()
 	var dashboardID string
-	if err := transaction.QueryRowContext(ctx, `SELECT dashboard_id FROM custom_dashboard_cards WHERE id=?`, id).Scan(&dashboardID); err != nil {
+	if err := transaction.QueryRowContext(ctx, `SELECT dashboard_id FROM custom_dashboard_cards WHERE id=? AND type<>'flow'`, id).Scan(&dashboardID); err != nil {
 		return "", err
 	}
-	rows, err := transaction.QueryContext(ctx, `SELECT id,sort_order FROM custom_dashboard_cards WHERE dashboard_id=? ORDER BY sort_order,created_at`, dashboardID)
+	rows, err := transaction.QueryContext(ctx, `SELECT id,sort_order FROM custom_dashboard_cards WHERE dashboard_id=? AND type<>'flow' ORDER BY sort_order,created_at`, dashboardID)
 	if err != nil {
 		return "", err
 	}
@@ -789,7 +784,7 @@ func (m *Manager) MoveCard(ctx context.Context, id string, direction int) (strin
 }
 
 func (m *Manager) listCards(ctx context.Context, dashboardID string) ([]Card, error) {
-	rows, err := m.db.QueryContext(ctx, cardSelect+` WHERE dashboard_id=? ORDER BY sort_order,created_at`, dashboardID)
+	rows, err := m.db.QueryContext(ctx, cardSelect+` AND dashboard_id=? ORDER BY sort_order,created_at`, dashboardID)
 	if err != nil {
 		return nil, err
 	}
@@ -808,7 +803,7 @@ func (m *Manager) listCards(ctx context.Context, dashboardID string) ([]Card, er
 	return cards, rows.Err()
 }
 func (m *Manager) getCard(ctx context.Context, id string) (Card, error) {
-	card, err := scanCard(m.db.QueryRowContext(ctx, cardSelect+` WHERE id=?`, id))
+	card, err := scanCard(m.db.QueryRowContext(ctx, cardSelect+` AND id=?`, id))
 	if err == nil && card.Type == CardRegistry {
 		card.CredentialConfigured, _ = m.registry.Configured(ctx, card.ID)
 	}
@@ -819,7 +814,7 @@ func (m *Manager) GetCard(ctx context.Context, id string) (Card, error) {
 	return m.getCard(ctx, id)
 }
 
-const cardSelect = `SELECT id,dashboard_id,name,note,type,source_url,headers_json,value_path,secondary_path,formula,config_json,refresh_seconds,sort_order,snapshot_json,last_error,last_success_at,last_attempt_at FROM custom_dashboard_cards`
+const cardSelect = `SELECT id,dashboard_id,name,note,type,source_url,headers_json,value_path,secondary_path,formula,config_json,refresh_seconds,sort_order,snapshot_json,last_error,last_success_at,last_attempt_at FROM custom_dashboard_cards WHERE type <> 'flow'`
 
 func scanCard(row scanner) (Card, error) {
 	var c Card
@@ -848,9 +843,6 @@ func (m *Manager) RefreshCard(ctx context.Context, id string) (Card, error) {
 	}
 	if card.Type == CardWebsite {
 		return card, errors.New("网站状态卡片引用现有网站监控结果")
-	}
-	if card.Type == CardFlow {
-		return card, errors.New("流程卡片通过运行流程推进而非数据刷新")
 	}
 	if card.Type == CardRegistry {
 		if _, ok := m.registry.(registrymonitor.ScanReader); ok {
@@ -883,7 +875,7 @@ func (m *Manager) RefreshDashboard(ctx context.Context, id string) error {
 	}
 	var refreshErrors []error
 	for _, card := range dashboard.Cards {
-		if card.Type == CardWebsite || card.Type == CardFlow {
+		if card.Type == CardWebsite {
 			continue
 		}
 		if _, err := m.RefreshCard(ctx, card.ID); err != nil {
@@ -1137,17 +1129,6 @@ func validateCard(input *CardInput) error {
 	case CardWebsite:
 		if len(input.Config) == 0 {
 			input.Config = []byte(`{"monitorIds":[]}`)
-		}
-	case CardFlow:
-		// 完整校验（DAG、限额、runId 存在性）在 Manager.validateCard 中进行；
-		// 这里仅保证配置是 JSON 对象，供测试请求等无 Manager 路径使用。
-		if len(input.Config) == 0 {
-			input.Config = []byte(`{}`)
-		} else {
-			var object map[string]json.RawMessage
-			if err := json.Unmarshal(input.Config, &object); err != nil {
-				return errors.New("流程卡片配置无效")
-			}
 		}
 	case CardRegistry:
 		var config registrymonitor.Config

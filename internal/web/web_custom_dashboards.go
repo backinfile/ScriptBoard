@@ -8,7 +8,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"regexp"
 	"scriptboard/internal/identity"
 	"sort"
 	"strconv"
@@ -38,38 +37,6 @@ type customDashboardPageView struct {
 
 type customDashboardQuickRunOption struct {
 	ID, Name string
-}
-
-type customDashboardFlowNodeView struct {
-	ID, Name, NeedsText string
-	Kind, KindIcon      string
-}
-
-// flowNodeKind 与图标：run/script/uses 互斥；uses 按内置节点区分图标。
-func flowNodeKind(runID, script, uses string) (kind, icon string) {
-	switch {
-	case runID != "":
-		return "run", "zap"
-	case strings.TrimSpace(script) != "":
-		return "script", "code"
-	}
-	switch uses {
-	case "git-sync":
-		return "uses", "git-branch"
-	case "copy-files":
-		return "uses", "copy"
-	case "write-file":
-		return "uses", "file-plus-2"
-	case "make-dir":
-		return "uses", "folder-plus"
-	case "remove-files":
-		return "uses", "trash-2"
-	case "http-request":
-		return "uses", "globe-2"
-	case "sleep":
-		return "uses", "timer"
-	}
-	return "uses", "puzzle"
 }
 
 type customDashboardActionView struct {
@@ -106,11 +73,6 @@ type customDashboardCardView struct {
 	Actions                                       []customDashboardActionView
 	ActionCount, PublicActionCount                int
 	ActionsJSON                                   string
-	FlowYAML                                      string
-	FlowNodes                                     []customDashboardFlowNodeView
-	FlowNodeCount                                 int
-	FlowCustomCount                               int
-	FlowConfirm                                   bool
 }
 
 type customDashboardRegistryImageView struct {
@@ -263,24 +225,6 @@ func (a *App) newCustomDashboardPageView(request *http.Request, dashboard custom
 		}
 		if encoded, err := json.Marshal(customdashboard.CardActions(card.Config)); err == nil && item.ActionCount > 0 {
 			item.ActionsJSON = string(encoded)
-		}
-		if card.Type == customdashboard.CardFlow {
-			if definition, ok := customdashboard.FlowDefinitionOf(card); ok {
-				for _, node := range definition.Nodes {
-					kind, icon := flowNodeKind(node.RunID, node.Script, node.Uses)
-					item.FlowNodes = append(item.FlowNodes, customDashboardFlowNodeView{ID: node.ID, Name: node.Name, NeedsText: strings.Join(node.Needs, ", "), Kind: kind, KindIcon: icon})
-					item.FlowConfirm = item.FlowConfirm || node.Confirm
-					if kind != "run" {
-						item.FlowCustomCount++
-					}
-				}
-				item.FlowNodeCount = len(definition.Nodes)
-			}
-			if !public {
-				if yamlText, err := customdashboard.FlowYAML(card); err == nil {
-					item.FlowYAML = yamlText
-				}
-			}
 		}
 		var cardConfig struct {
 			customdashboard.DataSourceConfig
@@ -585,14 +529,6 @@ func (a *App) createCustomDashboardCard(response http.ResponseWriter, request *h
 		http.Error(response, "不支持的卡片类型", http.StatusUnprocessableEntity)
 		return
 	}
-	if err := a.applyDashboardFlowYAML(request, &input); err != nil {
-		writeDashboardFlowValidation(response, request, err)
-		return
-	}
-	if err := a.enforceFlowExecutionPermission(request, input); err != nil {
-		http.Error(response, err.Error(), http.StatusForbidden)
-		return
-	}
 	card, err := a.customDashboards.CreateCard(request.Context(), id, input)
 	if err != nil {
 		http.Error(response, err.Error(), http.StatusUnprocessableEntity)
@@ -682,10 +618,6 @@ func (a *App) testCustomDashboardCard(response http.ResponseWriter, request *htt
 		http.Error(response, "网站状态卡片使用已有监控结果，无需测试请求", http.StatusUnprocessableEntity)
 		return
 	}
-	if input.Type == customdashboard.CardFlow {
-		http.Error(response, "流程卡片在监控页运行，无需测试请求", http.StatusUnprocessableEntity)
-		return
-	}
 	result, err := a.customDashboards.TestCard(request.Context(), input, existingID)
 	if err != nil {
 		http.Error(response, err.Error(), http.StatusUnprocessableEntity)
@@ -728,14 +660,6 @@ func (a *App) updateCustomDashboardCard(response http.ResponseWriter, request *h
 		http.Error(response, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
-	if err := a.applyDashboardFlowYAML(request, &input); err != nil {
-		writeDashboardFlowValidation(response, request, err)
-		return
-	}
-	if err := a.enforceFlowExecutionPermission(request, input); err != nil {
-		http.Error(response, err.Error(), http.StatusForbidden)
-		return
-	}
 	card, err := a.customDashboards.UpdateCard(request.Context(), id, input)
 	if err != nil {
 		http.Error(response, err.Error(), http.StatusUnprocessableEntity)
@@ -746,45 +670,6 @@ func (a *App) updateCustomDashboardCard(response http.ResponseWriter, request *h
 	}
 	a.recordAuditForRequest(request, "update_custom_dashboard_card", id, "succeeded")
 	http.Redirect(response, request, "/config/dashboards?dashboard="+card.DashboardID, http.StatusSeeOther)
-}
-
-// applyDashboardFlowYAML 把卡片抽屉提交的流程 YAML 解析为规范化 config；
-// 校验问题（FlowConfigError）逐条拼进错误信息，由调用方返回 422。
-func (a *App) applyDashboardFlowYAML(request *http.Request, input *customdashboard.CardInput) error {
-	if input.Type != customdashboard.CardFlow {
-		return nil
-	}
-	config, err := a.customDashboards.NormalizeFlowYAML(request.Context(), request.FormValue("flow_yaml"))
-	if err != nil {
-		return err
-	}
-	// Replace only the flow definition so saving YAML retains sibling action buttons.
-	var fields, normalized map[string]json.RawMessage
-	if err := json.Unmarshal(input.Config, &fields); err != nil {
-		return err
-	}
-	if err := json.Unmarshal(config, &normalized); err != nil {
-		return err
-	}
-	if fields == nil {
-		fields = map[string]json.RawMessage{}
-	}
-	fields["flow"] = normalized["flow"]
-	input.Config, err = json.Marshal(fields)
-	return err
-}
-
-// enforceFlowExecutionPermission 要求含 script/uses 节点的流程卡片由具备
-// 执行管理权限的操作者保存或导入；纯 run 节点卡片维持原权限不变。
-func (a *App) enforceFlowExecutionPermission(request *http.Request, input customdashboard.CardInput) error {
-	if input.Type != customdashboard.CardFlow || !customdashboard.FlowNeedsManageExecution(input.Config) {
-		return nil
-	}
-	current := request.Context().Value(sessionContextKey).(session)
-	if identity.Allows(current.role, identity.PermissionManageExecution) {
-		return nil
-	}
-	return errors.New("包含自定义脚本或内置节点的流程需要执行管理权限")
 }
 
 func customDashboardCardInput(request *http.Request, preserveRegistryPassword bool) (customdashboard.CardInput, error) {
@@ -827,7 +712,7 @@ func customDashboardCardInput(request *http.Request, preserveRegistryPassword bo
 			return customdashboard.CardInput{}, err
 		}
 		config = encoded
-	} else if cardType != customdashboard.CardFlow {
+	} else {
 		sourceConfig := customdashboard.DataSourceConfig{
 			AllowPrivate:  request.FormValue("source_allow_private") == "1",
 			SkipTLSVerify: request.FormValue("source_skip_tls_verify") == "1",
@@ -913,19 +798,4 @@ func dashboardNumericValue(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// Field errors preserve the open YAML editor instead of displaying an HTTP failure dialog.
-func writeDashboardFlowValidation(w http.ResponseWriter, r *http.Request, err error) {
-	if !strings.Contains(r.Header.Get("Accept"), "application/json") {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	line := 0
-	if match := regexp.MustCompile("line ([0-9]+)").FindStringSubmatch(err.Error()); len(match) > 1 {
-		line, _ = strconv.Atoi(match[1])
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusUnprocessableEntity)
-	_ = json.NewEncoder(w).Encode(map[string]any{"field": "flow_yaml", "message": dashboardFlowValidationMessage(resolveWebLocale(r), err.Error()), "line": line})
 }

@@ -67,9 +67,6 @@ func (launcher *localProcessLauncher) Launch(_ context.Context, request LaunchRe
 	if err != nil || !working.IsDir() || working.Mode()&os.ModeSymlink != 0 {
 		return nil, "", errors.New("Runner working directory is unsafe")
 	}
-	if filepath.Ext(request.ScriptPath) == ".sbflow" {
-		return launchBuiltin(request, memory)
-	}
 	executors, err := resolveExecutors(filepath.Ext(request.ScriptPath), launcher.executorChains)
 	if err != nil {
 		return nil, "", err

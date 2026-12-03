@@ -24,9 +24,9 @@ func TestOverviewPageRendersDrawerSurface(t *testing.T) {
 	}
 	page := string(body)
 	for _, expected := range []string{
-		`data-overview-drawer`, `role="dialog"`, `data-overview-node-form`,
-		`name="csrf_token"`, `data-overview-drawer-content`, `data-overview-drawer-full`,
-		`overview-drawer-scrim`, `data-form-title="Add machine"`,
+		`data-overview-drawer`, `role="dialog"`,
+		`data-overview-drawer-content`, `data-overview-drawer-full`,
+		`overview-drawer-scrim`,
 	} {
 		if !strings.Contains(page, expected) {
 			t.Errorf("overview page missing %q", expected)
@@ -35,7 +35,9 @@ func TestOverviewPageRendersDrawerSurface(t *testing.T) {
 	if strings.Contains(page, "overview.open_full_page") {
 		t.Error("untranslated key leaked")
 	}
-	if count := strings.Count(page, `href="/monitor/nodes/new"`); count != 1 {
-		t.Errorf("overview add-machine action count=%d, want one page-level action", count)
+	for _, retired := range []string{"/monitor/nodes", "data-overview-node-form", "data-form-title="} {
+		if strings.Contains(page, retired) {
+			t.Errorf("unexpected peer control %q", retired)
+		}
 	}
 }

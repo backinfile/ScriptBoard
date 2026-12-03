@@ -105,14 +105,6 @@ func (m *Manager) validateCard(ctx context.Context, input *CardInput) error {
 			return err
 		}
 	}
-	// flow 卡片：对规范化配置做完整校验（DAG、限额、runId 存在性）。
-	if input.Type == CardFlow {
-		config, err := m.validateFlowConfig(ctx, input.Config)
-		if err != nil {
-			return err
-		}
-		input.Config = config
-	}
 	return nil
 }
 
