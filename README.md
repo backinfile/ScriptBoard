@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.16.4 修复镜像仓库全仓扫描反复超时的问题，支持断点续扫和逐轮全量核对。详见[发布说明](./docs/RELEASE_NOTES.md)。
+v2.17.0 新增浏览器 SSH 工作台、SFTP 和端口转发，数据库连接可使用 SSH 跳板。详见[发布说明](./docs/RELEASE_NOTES.md)。
 
 简体中文 | [English](./README_EN.md)
 

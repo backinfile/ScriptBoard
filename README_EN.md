@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.16.4 fixes registry scans restarting after a timeout. Scans resume from saved progress and can check every displayed version each round. See the [release notes (Chinese)](./docs/RELEASE_NOTES.md).
+v2.17.0 adds a browser-based SSH workspace with SFTP and port forwarding. Database connections can use an SSH jump host. See the [release notes (Chinese)](./docs/RELEASE_NOTES.md).
 
 [简体中文](./README.md) | English
 
