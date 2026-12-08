@@ -12,7 +12,6 @@ import (
 
 	"scriptboard/internal/appstatus"
 	"scriptboard/internal/buildinfo"
-	"scriptboard/internal/hoststatus"
 	"scriptboard/internal/identity"
 	"scriptboard/internal/websitemonitor"
 )
@@ -89,10 +88,8 @@ func (c *shellStatusCache) Read(ctx context.Context) (shellStatusResponse, error
 }
 
 func (a *App) loadShellStatus(ctx context.Context) (shellStatusResponse, error) {
-	overview, err := a.hostStatus.Overview(ctx, hoststatus.Range15Minutes)
-	if err != nil {
-		return shellStatusResponse{}, err
-	}
+	// The status bar uses current health and does not consume a historical series.
+	overview := a.hostStatus.Current()
 	activeRuns := 0
 	activeRunID := ""
 	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(MIN(id), '') FROM runs WHERE status IN ('starting', 'running', 'stopping', 'timing_out')").Scan(&activeRuns, &activeRunID); err != nil {
@@ -108,7 +105,7 @@ func (a *App) loadShellStatus(ctx context.Context) (shellStatusResponse, error) 
 	websiteState, websiteDown, websiteVerifying := summarizeWebsiteShellStatus(websiteMonitors)
 	stoppedPinnedApplications := 0
 	applicationIssueCount := 0
-	applicationView, applicationErr := a.applicationStatus.View(ctx, appstatus.Query{Limit: 1})
+	applicationView, applicationErr := a.applicationStatus.View(ctx, appstatus.Query{Scope: appstatus.PinnedList})
 	if applicationErr != nil || applicationView.CollectedAt.IsZero() {
 		applicationIssueCount = 1
 	} else {

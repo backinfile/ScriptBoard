@@ -93,7 +93,7 @@ func (m *Monitor) ContainerView(ctx context.Context, query ContainerQuery) (Cont
 	applications := append([]Application(nil), m.apps...)
 	m.mu.RUnlock()
 
-	pinnedApplications, err := m.loadPins(ctx, applications)
+	pinnedApplications, err := m.loadPins(ctx, applications, true)
 	if err != nil {
 		return ContainerView{}, err
 	}

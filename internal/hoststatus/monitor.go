@@ -484,16 +484,7 @@ func (m *Monitor) Overview(ctx context.Context, selectedRange string) (Overview,
 	}
 	result := m.Current()
 	if selectedRange == Range15Minutes {
-		m.mu.RLock()
-		live := m.live.snapshot()
-		m.mu.RUnlock()
-		cutoff := m.options.Now().Add(-duration)
-		for _, sample := range live {
-			if !sample.At.Before(cutoff) {
-				values := sampleMetrics(sample)
-				result.Series = append(result.Series, SeriesPoint{At: sample.At, Average: values, Maximum: values})
-			}
-		}
+		result.Series = m.liveSeries(sampleMetrics)
 		return result, nil
 	}
 	bucketDuration := historyBucketDuration(selectedRange)
@@ -538,6 +529,26 @@ func (m *Monitor) Overview(ctx context.Context, selectedRange string) (Overview,
 		result.Series = append(result.Series, bucket.point())
 	}
 	return result, rows.Err()
+}
+
+// LiveChart returns only the metrics drawn by the overview page.
+func (m *Monitor) LiveChart() []SeriesPoint {
+	return m.liveSeries(chartMetrics)
+}
+
+func (m *Monitor) liveSeries(project func(Sample) MetricValues) []SeriesPoint {
+	m.mu.RLock()
+	live := m.live.snapshot()
+	m.mu.RUnlock()
+	cutoff := m.options.Now().Add(-15 * time.Minute)
+	var series []SeriesPoint
+	for _, sample := range live {
+		if !sample.At.Before(cutoff) {
+			values := project(sample)
+			series = append(series, SeriesPoint{At: sample.At, Average: values, Maximum: values})
+		}
+	}
+	return series
 }
 
 func historyBucketDuration(selectedRange string) time.Duration {
@@ -758,10 +769,34 @@ func outputDeviceValues(source map[string]*metricAccumulator, average, maximum m
 	}
 }
 
-func sampleMetrics(sample Sample) MetricValues {
-	result := MetricValues{Values: map[string]float64{}, Filesystems: map[string]map[string]float64{}, Disks: map[string]map[string]float64{}, Networks: map[string]map[string]float64{}}
+func chartMetrics(sample Sample) MetricValues {
+	result := MetricValues{Values: make(map[string]float64, len(chartMetricNames))}
 	if sample.CPU != nil {
 		result.Values["cpu.usedPercent"] = sample.CPU.UsedPercent
+	}
+	if sample.Memory != nil {
+		result.Values["memory.usedPercent"] = sample.Memory.UsedPercent
+	}
+	if sample.Storage != nil {
+		result.Values["storage.usedPercent"] = sample.Storage.UsedPercent
+	}
+	if sample.Disk != nil {
+		result.Values["disk.readBytesPerSecond"] = sample.Disk.ReadBytesPerSecond
+		result.Values["disk.writeBytesPerSecond"] = sample.Disk.WriteBytesPerSecond
+	}
+	if sample.Network != nil {
+		result.Values["network.receivedBytesPerSecond"] = sample.Network.ReceivedBytesPerSecond
+		result.Values["network.sentBytesPerSecond"] = sample.Network.SentBytesPerSecond
+	}
+	return result
+}
+
+func sampleMetrics(sample Sample) MetricValues {
+	result := chartMetrics(sample)
+	result.Filesystems = map[string]map[string]float64{}
+	result.Disks = map[string]map[string]float64{}
+	result.Networks = map[string]map[string]float64{}
+	if sample.CPU != nil {
 		result.Values["cpu.userPercent"] = sample.CPU.UserPercent
 		result.Values["cpu.systemPercent"] = sample.CPU.SystemPercent
 		if sample.CPU.IOWaitAvailable {
@@ -774,7 +809,6 @@ func sampleMetrics(sample Sample) MetricValues {
 		}
 	}
 	if sample.Memory != nil {
-		result.Values["memory.usedPercent"] = sample.Memory.UsedPercent
 		result.Values["memory.usedBytes"] = float64(sample.Memory.UsedBytes)
 		if sample.Memory.SwapAvailable {
 			result.Values["memory.swapUsedBytes"] = float64(sample.Memory.SwapUsedBytes)
@@ -786,18 +820,11 @@ func sampleMetrics(sample Sample) MetricValues {
 		}
 	}
 	if sample.Storage != nil {
-		result.Values["storage.usedPercent"] = sample.Storage.UsedPercent
 		result.Values["storage.availableBytes"] = float64(sample.Storage.AvailableBytes)
 	}
 	if sample.Disk != nil {
-		result.Values["disk.readBytesPerSecond"] = sample.Disk.ReadBytesPerSecond
-		result.Values["disk.writeBytesPerSecond"] = sample.Disk.WriteBytesPerSecond
 		result.Values["disk.readOperationsPerSecond"] = sample.Disk.ReadOperationsPerSecond
 		result.Values["disk.writeOperationsPerSecond"] = sample.Disk.WriteOperationsPerSecond
-	}
-	if sample.Network != nil {
-		result.Values["network.receivedBytesPerSecond"] = sample.Network.ReceivedBytesPerSecond
-		result.Values["network.sentBytesPerSecond"] = sample.Network.SentBytesPerSecond
 	}
 	if sample.Process != nil {
 		result.Values["process.cpuPercent"] = sample.Process.CPUPercent

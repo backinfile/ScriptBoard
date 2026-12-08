@@ -2185,6 +2185,15 @@ func (a *App) overviewData(response http.ResponseWriter, request *http.Request) 
 	if selectedRange == "" {
 		selectedRange = hoststatus.Range1Hour
 	}
+	// The live overview chart only consumes summary points. Other clients retain device history.
+	if selectedRange == hoststatus.Range15Minutes && request.URL.Query().Get("view") == "chart" {
+		response.Header().Set("Cache-Control", "no-store")
+		response.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(response).Encode(struct {
+			Series []hoststatus.SeriesPoint `json:"series"`
+		}{a.hostStatus.LiveChart()})
+		return
+	}
 	view, err := a.loadOverview(request, selectedRange)
 	if err != nil {
 		http.Error(response, "无法读取宿主状态："+err.Error(), http.StatusInternalServerError)

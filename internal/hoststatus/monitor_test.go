@@ -501,3 +501,32 @@ func TestChartProjectionSkipsBadMinutesAndPreservesZero(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveChartMatchesFullSamplesAndOmitsDeviceHistory(t *testing.T) {
+	now := time.Now().UTC()
+	m := &Monitor{options: Options{Now: func() time.Time { return now }}}
+	m.live.add(Sample{At: now.Add(-5 * time.Second), Memory: &Memory{}}, 5*time.Second)
+	m.live.add(Sample{At: now, CPU: &CPU{UsedPercent: 1}, Memory: &Memory{UsedPercent: 2},
+		Storage: &StorageSummary{UsedPercent: 3}, Disk: &DiskSummary{ReadBytesPerSecond: 4, WriteBytesPerSecond: 5},
+		Network: &NetworkSummary{ReceivedBytesPerSecond: 6, SentBytesPerSecond: 7},
+		Disks:   []Disk{{ID: "disk0"}}, Interfaces: []NetworkInterface{{ID: "eth0"}},
+	}, 5*time.Second)
+	full, err := m.Overview(t.Context(), Range15Minutes)
+	live := m.LiveChart()
+	if err != nil || len(live) != 2 || len(full.Series) != len(live) || len(full.Series[1].Average.Disks) == 0 {
+		t.Fatalf("full and chart sample count: %d / %d, %v", len(full.Series), len(live), err)
+	}
+	for i, p := range live {
+		if !p.At.Equal(full.Series[i].At) || len(p.Average.Disks)+len(p.Average.Networks)+len(p.Average.Filesystems) != 0 {
+			t.Fatalf("unexpected chart point: %+v", p)
+		}
+		for _, key := range chartMetricNames {
+			want, present := full.Series[i].Average.Values[key]
+			got, ok := p.Average.Values[key]
+			peak, hasPeak := p.Maximum.Values[key]
+			if ok != present || hasPeak != present || got != want || peak != want {
+				t.Fatalf("point %d, metric %s: average=%v, peak=%v, want=%v", i, key, got, peak, want)
+			}
+		}
+	}
+}

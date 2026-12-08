@@ -188,6 +188,26 @@ func TestApplicationsPageListsDeterministicProbeDataAndPersistsPin(t *testing.T)
 		t.Fatalf("applications data = %#v", payload)
 	}
 
+	for _, scope := range []string{"pinned", "running"} {
+		res, err := client.Get(serverURL + "/monitor/applications/data?scope=" + scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]json.RawMessage
+		err = json.NewDecoder(res.Body).Decode(&data)
+		res.Body.Close()
+		list, excluded := "pinned", "applications"
+		if scope == "running" {
+			list, excluded = excluded, list
+		}
+		var rows []appstatus.Application
+		if err != nil || res.StatusCode != http.StatusOK || data[excluded] != nil ||
+			json.Unmarshal(data[list], &rows) != nil || len(rows) != 1 || !rows[0].Pinned ||
+			rows[0].ID != payload.Pinned[0].ID {
+			t.Fatalf("%s list: %v, err=%v", scope, data, err)
+		}
+	}
+
 	response, err = client.PostForm(serverURL+"/monitor/applications/"+url.PathEscape(payload.Pinned[0].ID)+"/unpin", url.Values{"csrf_token": {formToken(t, pinnedPage)}})
 	if err != nil {
 		t.Fatal(err)

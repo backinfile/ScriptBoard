@@ -87,7 +87,15 @@ type Application struct {
 	CanMoveDown         bool    `json:"canMoveDown"`
 }
 
+type ListScope string
+
+const (
+	PinnedList  ListScope = "pinned"
+	RunningList ListScope = "running"
+)
+
 type Query struct {
+	Scope                   ListScope
 	Search, Sort, Direction string
 	Kind                    Kind
 	Limit                   int
@@ -242,16 +250,16 @@ func (m *Monitor) Close() {
 func (m *Monitor) View(ctx context.Context, query Query) (View, error) {
 	m.mu.RLock()
 	raw := m.current
-	apps := append([]Application(nil), m.apps...)
+	// Refresh publishes a new slice. A pinned-only reader can borrow this immutable snapshot.
+	apps := m.apps
+	if query.Scope != PinnedList {
+		apps = append([]Application(nil), apps...)
+	}
 	m.mu.RUnlock()
 
-	pinned, err := m.loadPins(ctx, apps)
-	if err != nil {
-		return View{}, err
-	}
 	view := View{
 		CollectedAt: raw.CollectedAt, DockerAvailable: raw.DockerAvailable,
-		Errors: cloneErrors(raw.Errors), Total: len(apps), Pinned: pinned,
+		Errors: cloneErrors(raw.Errors), Total: len(apps),
 	}
 	for _, application := range apps {
 		switch application.Kind {
@@ -259,6 +267,22 @@ func (m *Monitor) View(ctx context.Context, query Query) (View, error) {
 			view.HostCount++
 		case KindDocker:
 			view.DockerCount++
+		}
+	}
+
+	// Running rows need pin membership, while a pinned-only refresh can skip the full list sort.
+	if query.Scope == RunningList {
+		if err := m.markRunningPins(ctx, apps); err != nil {
+			return View{}, err
+		}
+	} else {
+		pinned, err := m.loadPins(ctx, apps, query.Scope != PinnedList)
+		if err != nil {
+			return View{}, err
+		}
+		view.Pinned = pinned
+		if query.Scope == PinnedList {
+			return view, nil
 		}
 	}
 
@@ -419,7 +443,34 @@ func (m *Monitor) MovePin(ctx context.Context, id, direction string) error {
 	return transaction.Commit()
 }
 
-func (m *Monitor) loadPins(ctx context.Context, applications []Application) ([]Application, error) {
+func (m *Monitor) markRunningPins(ctx context.Context, apps []Application) error {
+	rows, err := m.db.QueryContext(ctx, "SELECT id FROM application_pins ORDER BY sort_order, created_at")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	positions := make(map[string]int)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		positions[id] = len(positions)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range apps {
+		if pos, ok := positions[apps[i].ID]; ok {
+			apps[i].Pinned = true
+			apps[i].CanMoveUp = pos > 0
+			apps[i].CanMoveDown = pos+1 < len(positions)
+		}
+	}
+	return nil
+}
+
+func (m *Monitor) loadPins(ctx context.Context, applications []Application, annotateRunning bool) ([]Application, error) {
 	rows, err := m.db.QueryContext(ctx, `SELECT id, kind, identity, name, technical
 		FROM application_pins ORDER BY sort_order, created_at`)
 	if err != nil {
@@ -439,8 +490,9 @@ func (m *Monitor) loadPins(ctx context.Context, applications []Application) ([]A
 		stored.Pinnable = true
 		stored.Pinned = true
 		if position, ok := index[stored.ID]; ok {
-			applications[position].Pinned = true
-			result = append(result, applications[position])
+			pinned := applications[position]
+			pinned.Pinned = true
+			result = append(result, pinned)
 		} else {
 			result = append(result, stored)
 		}
@@ -451,7 +503,8 @@ func (m *Monitor) loadPins(ctx context.Context, applications []Application) ([]A
 	for position := range result {
 		result[position].CanMoveUp = position > 0
 		result[position].CanMoveDown = position+1 < len(result)
-		if applicationPosition, ok := index[result[position].ID]; ok {
+		if applicationPosition, ok := index[result[position].ID]; annotateRunning && ok {
+			applications[applicationPosition].Pinned = true
 			applications[applicationPosition].CanMoveUp = result[position].CanMoveUp
 			applications[applicationPosition].CanMoveDown = result[position].CanMoveDown
 		}

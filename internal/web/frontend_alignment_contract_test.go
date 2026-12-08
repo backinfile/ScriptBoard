@@ -140,7 +140,7 @@ func TestApplicationsPageExposesLiveFactsAndExpandableObservationDetails(t *test
 		`signal:controller.signal`,
 		`backgroundSurfaceBlocked`,
 		`drawerNavigation.hidden = activeMode === "runtime"`,
-		`loadDrawerDetails(true)`,
+		`loadDrawerDetails()`,
 		`const row = event.target.closest("[data-application-row]")`,
 		`application-series--${item.color}`,
 		`state !== "available" && state !== "partial"`,

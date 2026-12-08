@@ -638,7 +638,7 @@ async function assertApplicationMonitoring(page, baseURL) {
   // Both live lists consume the same filtered JSON snapshot and keep existing rows mounted.
   const firstRow = page.locator("[data-running-applications-list] [data-application-row]").first();
   const firstNode = await firstRow.elementHandle();
-  const snapshotRequest = page.waitForResponse(response => new URL(response.url()).pathname === "/monitor/applications/data" && response.ok());
+  const snapshotRequest = page.waitForResponse(response => new URL(response.url()).pathname === "/monitor/applications/data" && !new URL(response.url()).searchParams.has("scope") && response.ok());
   await runningRefresh.click();
   assert.equal(await runningRefresh.getAttribute("aria-checked"), "true");
   const snapshot = await (await snapshotRequest).json();

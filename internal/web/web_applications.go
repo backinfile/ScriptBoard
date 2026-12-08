@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"scriptboard/internal/appstatus"
 	"scriptboard/internal/identity"
@@ -39,6 +40,15 @@ func applicationSortURL(query appstatus.Query, field string) string {
 	if query.Sort == field && query.Direction == "desc" {
 		direction = "asc"
 	}
+	return "/monitor/applications?" + applicationQueryValues(query, field, direction).Encode()
+}
+
+func (p applicationsPageView) DataURL() string {
+	// Poll with the validated query used by the HTML, including its defaults.
+	return "/monitor/applications/data?" + applicationQueryValues(p.Query, p.Query.Sort, p.Query.Direction).Encode()
+}
+
+func applicationQueryValues(query appstatus.Query, field, direction string) url.Values {
 	values := url.Values{
 		"direction": {direction},
 		"sort":      {field},
@@ -46,7 +56,7 @@ func applicationSortURL(query appstatus.Query, field string) string {
 	if query.Search != "" {
 		values.Set("query", query.Search)
 	}
-	return "/monitor/applications?" + values.Encode()
+	return values
 }
 
 func parseApplicationsQuery(request *http.Request) (appstatus.Query, error) {
@@ -135,13 +145,38 @@ func (a *App) applicationsData(response http.ResponseWriter, request *http.Reque
 		http.Error(response, "Invalid application query", http.StatusBadRequest)
 		return
 	}
+	query.Scope = appstatus.ListScope(request.URL.Query().Get("scope"))
+	switch query.Scope {
+	case "", appstatus.PinnedList, appstatus.RunningList:
+	default:
+		http.Error(response, "Invalid application list", http.StatusBadRequest)
+		return
+	}
 	view, err := a.loadApplications(request, query)
 	if err != nil {
 		http.Error(response, "Unable to read application status", http.StatusInternalServerError)
 		return
 	}
 	response.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(response).Encode(view)
+	enc := json.NewEncoder(response)
+	switch query.Scope {
+	case appstatus.PinnedList:
+		_ = enc.Encode(struct {
+			CollectedAt time.Time               `json:"collectedAt"`
+			HostCount   int                     `json:"hostCount"`
+			Pinned      []appstatus.Application `json:"pinned"`
+		}{view.CollectedAt, view.HostCount, view.Pinned})
+	case appstatus.RunningList:
+		_ = enc.Encode(struct {
+			CollectedAt  time.Time               `json:"collectedAt"`
+			HostCount    int                     `json:"hostCount"`
+			Applications []appstatus.Application `json:"applications"`
+			Matched      int                     `json:"matched"`
+			Truncated    bool                    `json:"truncated"`
+		}{view.CollectedAt, view.HostCount, view.Applications, view.Matched, view.Truncated})
+	default:
+		_ = enc.Encode(view)
+	}
 }
 
 func (a *App) pinApplication(response http.ResponseWriter, request *http.Request) {

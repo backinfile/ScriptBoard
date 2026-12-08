@@ -3875,7 +3875,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     const controller = new AbortController();
     cleanups.push(() => controller.abort());
     try {
-      const response = await fetch(`${root.dataset.overviewUrl}?range=${encodeURIComponent(root.dataset.range)}`, {
+      const response = await fetch(`${root.dataset.overviewUrl}?range=${encodeURIComponent(root.dataset.range)}${root.dataset.range === "15m" ? "&view=chart" : ""}`, {
         credentials: "same-origin", cache: "no-store", signal: controller.signal
       });
       if (!response.ok) return;
@@ -4157,7 +4157,6 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     const root = document.querySelector("[data-applications-page]");
     if (!root) return;
     const switches = Array.from(root.querySelectorAll("[data-applications-refresh]"));
-    const detailCache = new Map();
     const pendingDetails = new Map();
     const drawerHost = root.querySelector("[data-application-drawer]");
     const drawer = drawerHost?.querySelector(".application-drawer");
@@ -4294,18 +4293,20 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       pending = controller;
       const page = location.href;
       const url = new URL(labels.applicationsUrl, location.origin);
-      url.search = location.search;
+      const requested = enabled();
+      if (requested.length === 1) url.searchParams.set("scope", requested[0].dataset.applicationsRefresh);
       try {
         const response = await fetch(url, { cache: "no-store", credentials: "same-origin", headers: { Accept: "application/json" }, signal: controller.signal });
         if (!response.ok) throw new Error("application snapshot unavailable");
         const data = await response.json();
         if (controller.signal.aborted || !root.isConnected || page !== location.href || document.hidden) return;
         setText(root.querySelector("[data-host-count]"), data.hostCount);
-        setText(root.querySelector("[data-pinned-count]"), data.pinned?.length || 0);
-        for (const control of enabled()) {
+        for (const control of requested) {
+          if (control.getAttribute("aria-checked") !== "true") continue;
           const scope = control.dataset.applicationsRefresh;
           const apps = (scope === "pinned" ? data.pinned : data.applications) || [];
           updateList(scope, apps);
+          if (scope === "pinned") setText(root.querySelector("[data-pinned-count]"), apps.length);
           if (scope === "running") {
             setText(root.querySelector(".application-result-summary"), labels.showing + " " + apps.length + " / " + data.matched + (data.truncated ? " · " + labels.topLimit : ""));
           }
@@ -4314,7 +4315,23 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
           localizeTimes(time.parentElement);
           setSwitch(control, true);
         }
-        if (opener?.isConnected && drawerHost?.classList.contains("is-open")) updateDrawerHeader(opener);
+        if (drawerHost?.classList.contains("is-open")) {
+          // A process can leave the list and return as a new row with the same ID.
+          if (!opener?.isConnected) {
+            opener = Array.from(root.querySelectorAll("[data-application-row]")).find(row =>
+              row.dataset.applicationId === drawerHost.dataset.applicationId &&
+              row.dataset.applicationMode === drawerHost.dataset.applicationMode);
+            opener?.classList.add("is-selected");
+          }
+          if (opener) updateDrawerHeader(opener);
+          else {
+            const status = drawerHost.querySelector("[data-application-drawer-status]");
+            const empty = applicationWords().empty;
+            status.textContent = empty;
+            delete status.dataset.state;
+            for (const field of ["cpu", "memory", "io"]) setText(drawerHost.querySelector("[data-application-drawer-" + field + "]"), empty);
+          }
+        }
       } catch (error) {
         if (!controller.signal.aborted && root.isConnected) enabled().forEach(control => setSwitch(control, true, true));
       } finally {
@@ -4333,10 +4350,11 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     }
     for (const control of switches) {
       const toggle = () => {
-        const wasPolling = enabled().length > 0;
         const on = control.getAttribute("aria-checked") !== "true";
         setSwitch(control, on);
-        if (!wasPolling || !enabled().length) schedule(on);
+        pending?.abort();
+        pending = null;
+        schedule(on);
       };
       control.addEventListener("click", toggle);
       cleanups.push(() => control.removeEventListener("click", toggle));
@@ -4351,14 +4369,13 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     });
 
 
-    const detailsURL = (element, range) => {
-      const url = new URL(element.dataset.applicationDetailUrl, location.href);
+    const detailsURL = (range) => {
+      const url = new URL(drawerHost.dataset.applicationDetailUrl, location.href);
       url.searchParams.set("range", range);
       return url.href;
     };
-    const loadDetails = async (element, range = "1h", force = false) => {
-      const url = detailsURL(element, range);
-      if (!force && detailCache.has(url)) return detailCache.get(url);
+    const loadDetails = async (range) => {
+      const url = detailsURL(range);
       if (pendingDetails.has(url)) return pendingDetails.get(url);
       const controller = new AbortController();
       const request = fetch(url, {
@@ -4372,9 +4389,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
           const code = error?.error?.code || "";
           throw new Error(applicationWords().requestErrors[code] || applicationWords().loadFailed);
         }
-        const payload = await response.json();
-        detailCache.set(url, payload);
-        return payload;
+        return response.json();
       }).finally(() => pendingDetails.delete(url));
       request.controller = controller;
       pendingDetails.set(url, request);
@@ -4452,17 +4467,18 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       }
     };
 
-    const loadDrawerDetails = async (force = false) => {
-      if (!opener || !drawerHost?.classList.contains("is-open")) return;
+    const loadDrawerDetails = async () => {
+      if (!drawerHost?.classList.contains("is-open")) return;
       const requestToken = ++drawerRequestToken;
       const refreshButtons = drawerHost.querySelectorAll("[data-application-detail-refresh]");
       refreshButtons.forEach(button => {
-        button.disabled = true;
+        // Keep keyboard focus on the refresh button while its request is in flight.
+        button.setAttribute("aria-disabled", "true");
         button.setAttribute("aria-busy", "true");
       });
       setDrawerLoading();
       try {
-        const payload = await loadDetails(opener, activeRange, force);
+        const payload = await loadDetails(activeRange);
         if (requestToken === drawerRequestToken && drawerHost.classList.contains("is-open")) {
           renderDrawerDetails(payload, activeRange);
         }
@@ -4471,7 +4487,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       } finally {
         if (requestToken === drawerRequestToken) {
           refreshButtons.forEach(button => {
-            button.disabled = false;
+            button.removeAttribute("aria-disabled");
             button.removeAttribute("aria-busy");
           });
         }
@@ -4483,6 +4499,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       opener = row;
       activeMode = row.dataset.applicationMode === "runtime" ? "runtime" : "pinned";
       activeRange = activeMode === "runtime" ? "15m" : "1h";
+      drawerHost.dataset.applicationDetailUrl = row.dataset.applicationDetailUrl;
       drawerHost.dataset.applicationId = row.dataset.applicationId;
       drawerHost.dataset.applicationMode = activeMode;
       updateDrawerHeader(row);
@@ -4494,7 +4511,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       const scrollRegion = drawerHost.querySelector(".application-drawer__scroll");
       if (scrollRegion) scrollRegion.scrollTop = 0;
       document.body.style.overflow = "hidden";
-      loadDrawerDetails(true);
+      loadDrawerDetails();
       window.setTimeout(() => drawerHost.querySelector(".application-drawer__close")?.focus(), 180);
     };
 
@@ -4505,7 +4522,10 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       drawerHost.setAttribute("aria-hidden", "true");
       document.body.style.overflow = "";
       root.querySelectorAll("[data-application-row]").forEach(candidate => candidate.classList.remove("is-selected"));
-      if (restoreFocus && opener?.isConnected) opener.focus();
+      if (restoreFocus) {
+        const scope = activeMode === "pinned" ? "pinned" : "running";
+        (opener?.isConnected ? opener : switches.find(button => button.dataset.applicationsRefresh === scope))?.focus();
+      }
     };
 
     const onApplicationsClick = async event => {
@@ -4529,18 +4549,19 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
         return;
       }
       if (event.target.closest("[data-application-detail-retry]")) {
-        loadDrawerDetails(true);
+        loadDrawerDetails();
         return;
       }
-      if (event.target.closest("[data-application-detail-refresh]")) {
-        loadDrawerDetails(true);
+      const refreshButton = event.target.closest("[data-application-detail-refresh]");
+      if (refreshButton) {
+        if (refreshButton.getAttribute("aria-disabled") !== "true") loadDrawerDetails();
         return;
       }
       const range = event.target.closest("[data-application-range]");
       if (range) {
         activeRange = range.dataset.applicationRange;
         selectDetailTab("history");
-        loadDrawerDetails(true);
+        loadDrawerDetails();
         return;
       }
       const tab = event.target.closest("[data-application-detail-tab]");
@@ -4567,12 +4588,13 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
           if (event.shiftKey && (event.target === first || !drawer.contains(event.target))) {
             event.preventDefault();
             last.focus();
-          } else if (!event.shiftKey && event.target === last) {
+          } else if (!event.shiftKey && (event.target === last || !drawer.contains(event.target))) {
             event.preventDefault();
             first.focus();
           }
         }
       }
+      if (!root.contains(event.target)) return;
       const row = event.target.closest("[data-application-row]");
       if (row && event.target === row && (event.key === "Enter" || event.key === " ")) {
         event.preventDefault();
@@ -4587,10 +4609,10 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       }
     };
     root.addEventListener("click", onApplicationsClick);
-    root.addEventListener("keydown", onApplicationsKeydown);
+    document.addEventListener("keydown", onApplicationsKeydown);
     cleanups.push(() => {
       root.removeEventListener("click", onApplicationsClick);
-      root.removeEventListener("keydown", onApplicationsKeydown);
+      document.removeEventListener("keydown", onApplicationsKeydown);
       closeDrawer(false);
       pendingDetails.forEach(request => request.controller?.abort());
       pendingDetails.clear();
