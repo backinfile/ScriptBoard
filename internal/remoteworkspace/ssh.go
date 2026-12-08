@@ -25,10 +25,11 @@ func (c *connection) Close() {
 		c.release()
 		return
 	}
-	c.Client.Close()
-	for i := len(c.parents) - 1; i >= 0; i-- {
-		c.parents[i].Close()
+	// Close the root socket first so a stalled jump cannot block teardown.
+	for _, parent := range c.parents {
+		parent.Close()
 	}
+	c.Client.Close()
 }
 func (s *Service) connect(ctx context.Context, key string, probe bool) (result *connection, fingerprint string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -109,6 +110,11 @@ func (s *Service) connect(ctx context.Context, key string, probe bool) (result *
 		var raw net.Conn
 		if len(clients) == 0 {
 			raw, err = (&net.Dialer{}).DialContext(ctx, "tcp", address(h))
+			if err == nil {
+				// A jump channel can block on its underlying socket during a handshake.
+				stopRoot := context.AfterFunc(ctx, func() { raw.Close() })
+				defer stopRoot()
+			}
 		} else {
 			raw, err = clients[len(clients)-1].DialContext(ctx, "tcp", address(h))
 		}

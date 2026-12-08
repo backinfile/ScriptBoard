@@ -53,6 +53,8 @@ type Service struct {
 	running         map[string]*forward
 	files           map[string]*transfer
 	monitorInstance string
+	monitorRevision uint64
+	monitorActive   int
 	samples         map[string]*monitorState
 	life            context.Context
 	start           sync.Once

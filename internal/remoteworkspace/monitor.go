@@ -14,12 +14,31 @@ import (
 	"unicode/utf16"
 )
 
+const (
+	defaultSampleInterval = 15
+	minSampleInterval     = 5
+	maxSampleInterval     = 3600
+	maxConcurrentSamples  = 8
+)
+
 type MonitorOptions struct {
-	Enabled     bool
-	CPU, Memory float64
-	Consecutive int
-	MutedUntil  int64
+	Enabled         bool
+	CPU, Memory     float64
+	Consecutive     int
+	MutedUntil      int64
+	IntervalSeconds int
 }
+
+func (o *MonitorOptions) normalizeInterval() error {
+	if o.IntervalSeconds == 0 {
+		o.IntervalSeconds = defaultSampleInterval
+	}
+	if o.IntervalSeconds < minSampleInterval || o.IntervalSeconds > maxSampleInterval {
+		return fmt.Errorf("sampling interval must be between %d and %d seconds", minSampleInterval, maxSampleInterval)
+	}
+	return nil
+}
+
 type Metric struct {
 	Time              int64
 	CPU, Memory, Disk float64
@@ -34,8 +53,9 @@ type monitorState struct {
 	configRevision uint64
 	Failures       int
 	Alert          string
-	Busy           bool
 	Next           time.Time
+	conn           *connection
+	cancelSample   context.CancelFunc
 }
 type MonitorView struct {
 	Options MonitorOptions
@@ -80,10 +100,20 @@ func (s *Service) command(ctx context.Context, key, command string) (string, err
 		return "", e
 	}
 	defer c.Close()
+	return runSSHCommand(ctx, c, command)
+}
+
+func runSSHCommand(ctx context.Context, c *connection, command string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	stop := context.AfterFunc(ctx, c.Close)
 	defer stop()
 	session, e := c.NewSession()
 	if e != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		return "", e
 	}
 	defer session.Close()
@@ -92,34 +122,93 @@ func (s *Service) command(ctx context.Context, key, command string) (string, err
 	session.Stdout = &out
 	session.Stderr = &diagnostic
 	e = session.Run(command)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if e != nil && diagnostic.buf.Len() > 0 {
 		return "", fmt.Errorf("%w: %s", e, diagnostic.buf.String())
 	}
 	return out.buf.String(), e
 }
-func (s *Service) sample(ctx context.Context, h Host) {
-	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
-	defer cancel()
-	m := Metric{Time: time.Now().Unix()}
-	cmd := linuxMetrics
-	if h.Platform == "windows" {
-		cmd = windowsCommand(windowsMetrics)
+
+var errMonitorRouteChanged = errors.New("SSH route changed while connecting")
+
+// Background samples own a transport so a stalled exec can be interrupted
+// without closing unrelated terminal, file, or database channels.
+func (s *Service) monitorConnection(ctx context.Context, key string, v *monitorState) (*connection, error) {
+	s.mu.Lock()
+	c, revision := v.conn, s.monitorRevision
+	s.mu.Unlock()
+	if c != nil {
+		return c, nil
 	}
-	out, e := s.command(ctx, h.ID, cmd)
-	if e == nil {
-		_, e = fmt.Sscan(out, &m.CPU, &m.Memory, &m.Disk, &m.RX, &m.TX)
-	}
-	if e != nil {
-		m.Error = e.Error()
+
+	c, _, err := s.connect(ctx, key, false)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
-	v := s.samples[h.ID]
-	if v == nil {
+	err = ctx.Err()
+	if err == nil && revision != s.monitorRevision {
+		err = errMonitorRouteChanged
+	}
+	if err == nil {
+		v.conn = c
+	}
+	s.mu.Unlock()
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	go func() {
+		_ = c.Wait()
+		s.mu.Lock()
+		if v.conn == c {
+			v.conn = nil
+		}
+		s.mu.Unlock()
+		c.Close()
+	}()
+	return c, nil
+}
+
+func (s *Service) sample(parent context.Context, key string, v *monitorState, started time.Time) {
+	ctx, cancel := context.WithTimeout(parent, 18*time.Second)
+	defer cancel()
+	m := Metric{Time: started.Unix()}
+	h, err := s.host(ctx, key)
+	skip := err != nil || h.Disabled
+	if !skip {
+		cmd := linuxMetrics
+		if h.Platform == "windows" {
+			cmd = windowsCommand(windowsMetrics)
+		}
+		var c *connection
+		c, err = s.monitorConnection(ctx, key, v)
+		if err == nil {
+			var out string
+			out, err = runSSHCommand(ctx, c, cmd)
+			if err == nil {
+				_, err = fmt.Sscan(out, &m.CPU, &m.Memory, &m.Disk, &m.RX, &m.TX)
+			}
+		}
+		if err != nil {
+			m.Error = err.Error()
+		}
+	}
+	s.mu.Lock()
+	s.monitorActive--
+	v.cancelSample = nil
+	if parent.Err() != nil || errors.Is(err, errMonitorRouteChanged) {
+		s.mu.Unlock()
+		return
+	}
+	if skip {
+		v.Next = time.Now().Add(time.Minute)
 		s.mu.Unlock()
 		return
 	}
 	old := v.Alert
-	v.Busy = false
 	v.appendSample(m)
 	abnormal := m.Error != "" || v.Options.CPU > 0 && m.CPU >= v.Options.CPU || v.Options.Memory > 0 && m.Memory >= v.Options.Memory
 	if abnormal {
@@ -135,18 +224,18 @@ func (s *Service) sample(ctx context.Context, h Host) {
 			v.Alert = "offline"
 		}
 	}
-	interval := 15 * time.Second
+	interval := time.Duration(v.Options.IntervalSeconds) * time.Second
+	v.Next = started.Add(interval)
 	if m.Error != "" {
-		interval *= time.Duration(min(8, max(1, v.Failures)))
+		v.Next = time.Now().Add(interval * time.Duration(min(8, max(1, v.Failures))))
 	}
-	v.Next = time.Now().Add(interval)
 	next := v.Alert
 	s.mu.Unlock()
 	if old != next && !muted && s.Notify != nil {
 		if next == "" {
 			next = "recovered"
 		}
-		s.Notify(h.ID, next)
+		s.Notify(key, next)
 	}
 }
 func (s *Service) monitor(ctx context.Context, r Request) (any, error) {
@@ -154,21 +243,9 @@ func (s *Service) monitor(ctx context.Context, r Request) (any, error) {
 		return s.monitorIndex(ctx, r.Version)
 	}
 	if r.Action == "monitor.options" || r.Action == "monitor.configure" {
-		if _, e := s.host(ctx, r.HostID); e != nil {
-			return nil, e
+		if err := s.configureMonitor(ctx, r.HostID, r.Monitor); err != nil {
+			return nil, err
 		}
-		b, _ := json.Marshal(r.Monitor)
-		if e := s.prefer(ctx, "@monitor", r.HostID, string(b)); e != nil {
-			return nil, e
-		}
-		s.mu.Lock()
-		if s.samples[r.HostID] == nil {
-			s.samples[r.HostID] = &monitorState{}
-		}
-		s.samples[r.HostID].Options = r.Monitor
-		s.samples[r.HostID].configRevision++
-		s.samples[r.HostID].Next = time.Time{}
-		s.mu.Unlock()
 	}
 	if r.Action == "monitor.detail" || r.Action == "monitor.control" {
 		h, e := s.host(ctx, r.HostID)
@@ -223,6 +300,73 @@ func (s *Service) monitor(ctx context.Context, r Request) (any, error) {
 	return result, nil
 }
 
+func (s *Service) configureMonitor(ctx context.Context, key string, opt MonitorOptions) error {
+	if err := opt.normalizeInterval(); err != nil {
+		return err
+	}
+	s.edit.Lock()
+	defer s.edit.Unlock()
+	if _, err := s.host(ctx, key); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(opt)
+	if err != nil {
+		return err
+	}
+	if err := s.prefer(ctx, "@monitor", key, string(raw)); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	v := s.samples[key]
+	if v == nil {
+		v = &monitorState{}
+		s.samples[key] = v
+	}
+	v.Options = opt
+	v.configRevision++
+	v.Next = time.Time{}
+	var c *connection
+	if !opt.Enabled {
+		c = v.stopSampling()
+	}
+	s.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
+	return nil
+}
+
+// stopSampling requires the service mutex. The running sample releases its own slot.
+func (v *monitorState) stopSampling() *connection {
+	if v.cancelSample != nil {
+		v.cancelSample()
+	}
+	c := v.conn
+	v.conn = nil
+	return c
+}
+
+func (s *Service) scheduleSamples(ctx context.Context, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, v := range s.samples {
+		if s.monitorActive >= maxConcurrentSamples {
+			break
+		}
+		if !v.Options.Enabled || v.cancelSample != nil || v.Next.After(now) {
+			continue
+		}
+		run, cancel := context.WithCancel(ctx)
+		v.cancelSample = cancel
+		s.monitorActive++
+		go func() {
+			defer cancel()
+			s.sample(run, key, v, now)
+		}()
+	}
+}
+
 var unitName = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,180}$")
 
 func (s *Service) maintain(ctx context.Context) {
@@ -231,7 +375,7 @@ func (s *Service) maintain(ctx context.Context) {
 		for rows.Next() {
 			var k, raw string
 			var opt MonitorOptions
-			if rows.Scan(&k, &raw) == nil && json.Unmarshal([]byte(raw), &opt) == nil {
+			if rows.Scan(&k, &raw) == nil && json.Unmarshal([]byte(raw), &opt) == nil && opt.normalizeInterval() == nil {
 				s.mu.Lock()
 				if s.samples[k] == nil {
 					s.samples[k] = &monitorState{Options: opt}
@@ -241,14 +385,17 @@ func (s *Service) maintain(ctx context.Context) {
 		}
 		rows.Close()
 	}
+	sampling := time.NewTicker(time.Second)
+	defer sampling.Stop()
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case now := <-sampling.C:
+			s.scheduleSamples(ctx, now)
 		case now := <-tick.C:
-			var targets []string
 			var stale []*transfer
 			s.mu.Lock()
 			for k, t := range s.sessions {
@@ -259,12 +406,6 @@ func (s *Service) maintain(ctx context.Context) {
 				if idle > 30*time.Minute || ended && idle > 2*time.Minute {
 					delete(s.sessions, k)
 					t.conn.Close()
-				}
-			}
-			for k, v := range s.samples {
-				if v.Options.Enabled && !v.Busy && !v.Next.After(now) {
-					targets = append(targets, k)
-					v.Busy = true
 				}
 			}
 			for _, t := range s.files {
@@ -291,23 +432,27 @@ func (s *Service) maintain(ctx context.Context) {
 					s.mu.Unlock()
 				}
 			}
-			for _, key := range targets {
-				h, e := s.host(ctx, key)
-				if e == nil && !h.Disabled {
-					go s.sample(ctx, h)
-				} else {
-					s.mu.Lock()
-					if v := s.samples[key]; v != nil {
-						v.Busy = false
-						v.Next = now.Add(time.Minute)
-					}
-					s.mu.Unlock()
-				}
-			}
 		}
 	}
 }
 func (s *Service) invalidate(key string) {
+	s.mu.Lock()
+	// A pending dial might still be authenticating through a changed jump host.
+	s.monitorRevision++
+	var monitorConnections []*connection
+	for id, v := range s.samples {
+		if key == "" || id == key || v.conn != nil && v.conn.hosts[key] {
+			if c := v.stopSampling(); c != nil {
+				monitorConnections = append(monitorConnections, c)
+			}
+			v.Next = time.Time{}
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range monitorConnections {
+		c.Close()
+	}
+
 	s.invalidatePool(key)
 	s.mu.Lock()
 	var rules []string

@@ -548,6 +548,7 @@ export function monitor(ui, generation) {
       settingsLabel + " · " + selected.Name,
       [
         ["Enabled", t("启用采样", "Enable sampling"), "checkbox"],
+        ["IntervalSeconds", t("采样间隔（秒）", "Sampling interval (seconds)"), "number"],
         ["CPU", t("CPU 阈值 (%)", "CPU threshold (%)"), "number"],
         ["Memory", t("内存阈值 (%)", "Memory threshold (%)"), "number"],
         [
@@ -559,6 +560,7 @@ export function monitor(ui, generation) {
       ],
       {
         Enabled: true,
+        IntervalSeconds: 15,
         CPU: 90,
         Memory: 90,
         Consecutive: 3,
@@ -574,6 +576,10 @@ export function monitor(ui, generation) {
             n.max = 100;
             n.step = "any";
           }
+          const interval = form.elements.IntervalSeconds;
+          interval.min = 5;
+          interval.max = 3600;
+          interval.required = true;
           form.elements.Consecutive.min = 1;
           form.elements.Consecutive.required = true;
         },
@@ -582,6 +588,7 @@ export function monitor(ui, generation) {
             HostID: selected.ID,
             Monitor: {
               Enabled: v.Enabled,
+              IntervalSeconds: v.IntervalSeconds,
               CPU: v.CPU,
               Memory: v.Memory,
               Consecutive: v.Consecutive,
