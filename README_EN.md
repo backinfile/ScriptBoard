@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.17.0 adds a browser-based SSH workspace with SFTP and port forwarding. Database connections can use an SSH jump host. See the [release notes (Chinese)](./docs/RELEASE_NOTES.md).
+v2.17.0 adds a browser-based SSH workspace with SFTP and port forwarding. Database connections can use an SSH jump host. [Release notes (Chinese)](./docs/RELEASE_NOTES.md) · [Upgrade a managed Linux v2.16.4 installation (Chinese)](./docs/upgrade-linux-v2.17.0.md)
 
 [简体中文](./README.md) | English
 
