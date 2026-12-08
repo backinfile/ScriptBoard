@@ -4022,7 +4022,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       return fallback;
     }
   };
-  const formatApplicationBytes = value => {
+  const formatApplicationBytes = (value, compact = true) => {
     let bytes = Number(value);
     if (!Number.isFinite(bytes) || bytes < 0) return applicationWords().empty;
     const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -4031,9 +4031,9 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       bytes /= 1024;
       unit += 1;
     }
-    return `${bytes >= 100 || unit === 0 ? bytes.toFixed(0) : bytes.toFixed(1)} ${units[unit]}`;
+    return `${(compact && bytes >= 100) || unit === 0 ? bytes.toFixed(0) : bytes.toFixed(1)} ${units[unit]}`;
   };
-  const formatApplicationRate = value => `${formatApplicationBytes(value)}/s`;
+  const formatApplicationRate = (value, compact = true) => `${formatApplicationBytes(compact ? value : Math.trunc(value), compact)}/s`;
   const formatApplicationDuration = value => {
     const seconds = Math.max(0, Number(value) || 0);
     if (seconds >= 3600) return `${(seconds / 3600).toFixed(seconds >= 36000 ? 0 : 1)} ${applicationWords().hours}`;
@@ -4172,123 +4172,184 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     let activeMode = "pinned";
     let drawerRequestToken = 0;
 
-    const replaceFromSnapshot = (snapshot, scope) => {
-      const facts = snapshot.querySelector(".applications-fact-strip");
-      const currentFacts = root.querySelector(".applications-fact-strip");
-      if (facts && currentFacts) currentFacts.replaceWith(document.importNode(facts, true));
-      const sourceTime = snapshot.querySelector(`[data-applications-refresh-time="${scope}"]`);
-      const currentTime = root.querySelector(`[data-applications-refresh-time="${scope}"]`);
-      if (sourceTime && currentTime) {
-        currentTime.dateTime = sourceTime.dateTime;
-        currentTime.textContent = sourceTime.textContent;
+    const labels = root.dataset;
+    const clone = name => root.querySelector('template[data-prototype="' + name + '"]').content.firstElementChild.cloneNode(true);
+    const setText = (node, value) => {
+      if (node.textContent !== String(value)) node.textContent = value;
+    };
+    const setAttr = (node, name, value) => {
+      if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+    };
+    function updateRow(row, app, scope) {
+      const running = app.running ? labels.running : labels.stopped;
+      const cpu = app.rateAvailable ? app.cpuPercent.toFixed(1) + "%" : "–";
+      const read = app.rateAvailable ? formatApplicationRate(app.readBytesPerSecond, false) : "–";
+      const write = app.rateAvailable ? formatApplicationRate(app.writeBytesPerSecond, false) : "–";
+      const io = app.rateAvailable ? read + " / " + write : "–";
+      const memory = formatApplicationBytes(app.memoryBytes, false);
+      const base = "/monitor/applications/" + encodeURIComponent(app.id);
+      for (const [key, value] of Object.entries({
+        applicationId: app.id, applicationName: app.name, applicationTechnical: app.technical,
+        applicationKind: app.kind, applicationStatus: running, applicationRunning: String(app.running),
+        applicationCpu: cpu, applicationMemory: memory, applicationIo: io, applicationDetailUrl: base + "/details",
+      })) {
+        if (row.dataset[key] !== value) row.dataset[key] = value;
       }
-      if (scope === "pinned") {
-        const source = snapshot.querySelector("[data-pinned-applications]");
-        const target = root.querySelector("[data-pinned-applications]");
-        if (source && target) {
-          target.replaceChildren(...Array.from(source.children, child => document.importNode(child, true)));
+      setAttr(row, "aria-label", labels.openDetails + " " + app.name);
+      const pinned = scope === "pinned";
+      const identity = row.querySelector(pinned ? ".pinned-application__identity" : ".application-table-identity");
+      setText(identity.querySelector(pinned ? "h3" : "strong"), app.name);
+      const path = identity.querySelector(pinned ? "p" : "code");
+      setText(path, app.technical);
+      setAttr(path, "title", app.technical);
+      setText(identity.querySelector("small"), running + " · " + (pinned ? app.processCount + " " + labels.processes : app.threadCount + " " + labels.threads));
+      const memoryPercent = app.memoryPercent.toFixed(1) + "%";
+      if (pinned) {
+        const metrics = row.querySelectorAll("dd");
+        [cpu, memory, io].forEach((value, i) => setText(metrics[i].querySelector("span"), value));
+        setText(metrics[1].querySelector("small"), memoryPercent);
+        const menu = row.querySelector("details");
+        if (menu) {
+          setAttr(menu.querySelector("summary"), "aria-label", labels.moreActions + " " + app.name);
+          for (const form of menu.querySelectorAll("form")) {
+            const direction = form.elements.namedItem("direction")?.value;
+            setAttr(form, "action", base + (direction ? "/move" : "/unpin"));
+            if (direction) form.querySelector("button").disabled = !(direction === "down" ? app.canMoveDown : app.canMoveUp);
+          }
         }
       } else {
-        const sourceList = snapshot.querySelector("[data-running-applications-list]");
-        const targetList = root.querySelector("[data-running-applications-list]");
-        if (sourceList && targetList) targetList.replaceChildren(...Array.from(sourceList.children, child => document.importNode(child, true)));
-        const sourceSummary = snapshot.querySelector(".application-result-summary");
-        const targetSummary = root.querySelector(".application-result-summary");
-        if (sourceSummary && targetSummary) targetSummary.replaceChildren(...Array.from(sourceSummary.childNodes, child => document.importNode(child, true)));
+        row.dataset.kind = app.kind;
+        const metrics = row.querySelectorAll(".application-table-metric");
+        [cpu, memory, read, write, app.processCount].forEach((value, i) => setText(metrics[i].querySelector("strong"), value));
+        setText(metrics[1].querySelector("small"), memoryPercent);
+        const cell = row.querySelector(".application-running-pin");
+        const prototype = root.querySelector('template[data-prototype="running"]').content.querySelector(".application-running-pin form");
+        if (prototype) {
+          let form = cell.querySelector("form");
+          if (app.pinnable) {
+            if (!form) {
+              form = prototype.cloneNode(true);
+              cell.replaceChildren(form);
+              renderIcons(cell);
+            }
+            setAttr(form, "action", base + (app.pinned ? "/unpin" : "/pin"));
+            const button = form.querySelector("button");
+            button.classList.toggle("is-selected", app.pinned);
+            setAttr(button, "aria-label", (app.pinned ? labels.unpin : labels.pin) + " " + app.name);
+          } else if (!cell.querySelector(".application-restricted")) {
+            cell.replaceChildren(clone("restricted"));
+            renderIcons(cell);
+          }
+        }
       }
-      if (drawerHost?.classList.contains("is-open")) {
-        opener = Array.from(root.querySelectorAll("[data-application-row]")).find(candidate =>
-          candidate.dataset.applicationId === drawerHost.dataset.applicationId &&
-          candidate.dataset.applicationMode === drawerHost.dataset.applicationMode
-        ) || opener;
-        opener?.classList.add("is-selected");
-      }
-      renderIcons(root);
-      localizeTimes(root);
-    };
+    }
 
-    const refresh = async (scope, state) => {
-      if (!state.enabled || state.pending) return;
-      state.pending = new AbortController();
+    function updateList(scope, apps) {
+      const list = root.querySelector(scope === "pinned" ? "[data-pinned-applications]" : "[data-running-applications-list]");
+      if (!apps.length) {
+        if (!list.querySelector(".applications-empty")) {
+          list.replaceChildren(clone(scope + "-empty"));
+          renderIcons(list);
+        }
+        return;
+      }
+      const rows = new Map(Array.from(list.children, node => [node.dataset.applicationId, node]));
+      let next = list.firstElementChild;
+      const focus = list.contains(document.activeElement) ? document.activeElement : null;
+      for (const app of apps) {
+        let row = rows.get(app.id);
+        if (!row) row = clone(scope);
+        updateRow(row, app, scope);
+        if (row !== next) {
+          if (row.isConnected && list.moveBefore) list.moveBefore(row, next);
+          else list.insertBefore(row, next);
+        }
+        if (!rows.has(app.id)) renderIcons(row);
+        rows.delete(app.id);
+        next = row.nextElementSibling;
+      }
+      rows.forEach(row => row.remove());
+      if (focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
+    }
+
+    let timer = null;
+    let pending = null;
+    const enabled = () => switches.filter(button => button.getAttribute("aria-checked") === "true");
+    const setSwitch = (control, on, failed = false) => {
+      const copy = control.dataset;
+      control.setAttribute("aria-checked", String(on));
+      control.setAttribute("aria-label", on ? copy.pauseLabel : copy.startLabel);
+      const label = control.closest(".applications-refresh").querySelector("span");
+      setText(label.querySelector("strong"), on ? copy.enabledLabel : copy.disabledLabel);
+      setText(label.querySelector("small"), failed ? labels.refreshUnavailable : on ? copy.enabledDescription : copy.disabledDescription);
+      if (copy.applicationsRefresh === "pinned") {
+        const fact = root.querySelector("[data-pinned-live-fact]");
+        setText(fact, on ? copy.enabledLabel : copy.disabledLabel);
+        fact.dataset.state = on ? "on" : "off";
+      }
+    };
+    async function refresh() {
+      if (document.hidden || !enabled().length || pending) return;
+      const controller = new AbortController();
+      pending = controller;
+      const page = location.href;
+      const url = new URL(labels.applicationsUrl, location.origin);
+      url.search = location.search;
       try {
-        const result = await fetchDocument(location.href, { cache: "no-store", signal: state.pending.signal });
-        if (result.response.ok && result.document && state.enabled) {
-          replaceFromSnapshot(result.document, scope);
-          state.failed = false;
-          state.seconds = 5;
+        const response = await fetch(url, { cache: "no-store", credentials: "same-origin", headers: { Accept: "application/json" }, signal: controller.signal });
+        if (!response.ok) throw new Error("application snapshot unavailable");
+        const data = await response.json();
+        if (controller.signal.aborted || !root.isConnected || page !== location.href || document.hidden) return;
+        setText(root.querySelector("[data-host-count]"), data.hostCount);
+        setText(root.querySelector("[data-pinned-count]"), data.pinned?.length || 0);
+        for (const control of enabled()) {
+          const scope = control.dataset.applicationsRefresh;
+          const apps = (scope === "pinned" ? data.pinned : data.applications) || [];
+          updateList(scope, apps);
+          if (scope === "running") {
+            setText(root.querySelector(".application-result-summary"), labels.showing + " " + apps.length + " / " + data.matched + (data.truncated ? " · " + labels.topLimit : ""));
+          }
+          const time = root.querySelector('[data-applications-refresh-time="' + scope + '"]');
+          time.dateTime = data.collectedAt;
+          localizeTimes(time.parentElement);
+          setSwitch(control, true);
         }
+        if (opener?.isConnected && drawerHost?.classList.contains("is-open")) updateDrawerHeader(opener);
       } catch (error) {
-        if (error.name !== "AbortError") {
-          state.failed = true;
-          console.debug("Application snapshot update unavailable");
-        }
+        if (!controller.signal.aborted && root.isConnected) enabled().forEach(control => setSwitch(control, true, true));
       } finally {
-        state.pending = null;
-        state.render?.();
+        if (pending === controller) pending = null;
       }
-    };
-
-    switches.forEach(control => {
-      const scope = control.dataset.applicationsRefresh;
-      const label = control.closest(".applications-refresh")?.querySelector("span");
-      const state = {
-        enabled: control.getAttribute("aria-checked") === "true",
-        pending: null,
-        timer: null,
-        seconds: 5,
-        failed: false,
+    }
+    function schedule(immediate) {
+      window.clearInterval(timer);
+      if (!document.hidden && enabled().length) {
+        timer = window.setInterval(refresh, 5000);
+        if (immediate) refresh();
+      } else {
+        pending?.abort();
+        pending = null;
+      }
+    }
+    for (const control of switches) {
+      const toggle = () => {
+        const wasPolling = enabled().length > 0;
+        const on = control.getAttribute("aria-checked") !== "true";
+        setSwitch(control, on);
+        if (!wasPolling || !enabled().length) schedule(on);
       };
-      const renderState = () => {
-        control.setAttribute("aria-checked", String(state.enabled));
-        control.setAttribute("aria-label", state.enabled ? control.dataset.pauseLabel : control.dataset.startLabel);
-        if (label) {
-          const strong = label.querySelector("strong");
-          const small = label.querySelector("small");
-          if (strong) strong.textContent = state.enabled ? control.dataset.enabledLabel : control.dataset.disabledLabel;
-          if (small) {
-            if (state.failed) small.textContent = root.dataset.refreshUnavailable || control.dataset.disabledDescription;
-            else if (state.enabled) small.textContent = `${control.dataset.enabledDescription} · ${state.seconds}s`;
-            else small.textContent = control.dataset.disabledDescription;
-          }
-        }
-        if (scope === "pinned") {
-          const fact = root.querySelector("[data-pinned-live-fact]");
-          if (fact) {
-            fact.textContent = state.enabled ? control.dataset.enabledLabel : control.dataset.disabledLabel;
-            fact.dataset.state = state.enabled ? "on" : "off";
-          }
-        }
-      };
-      state.render = renderState;
-      const schedule = () => {
-        if (state.timer) window.clearInterval(state.timer);
-        state.seconds = 5;
-        state.timer = state.enabled ? window.setInterval(() => {
-          state.seconds -= 1;
-          if (state.seconds <= 0) {
-            state.seconds = 5;
-            refresh(scope, state);
-          }
-          renderState();
-        }, 1000) : null;
-      };
-      const onToggle = () => {
-        state.enabled = !state.enabled;
-        state.failed = false;
-        if (!state.enabled) state.pending?.abort();
-        renderState();
-        schedule();
-        if (state.enabled) refresh(scope, state);
-      };
-      control.addEventListener("click", onToggle);
-      renderState();
-      schedule();
-      cleanups.push(() => {
-        control.removeEventListener("click", onToggle);
-        if (state.timer) window.clearInterval(state.timer);
-        state.pending?.abort();
-      });
+      control.addEventListener("click", toggle);
+      cleanups.push(() => control.removeEventListener("click", toggle));
+    }
+    const visibility = () => schedule(true);
+    document.addEventListener("visibilitychange", visibility);
+    schedule(false);
+    cleanups.push(() => {
+      window.clearInterval(timer);
+      pending?.abort();
+      document.removeEventListener("visibilitychange", visibility);
     });
+
 
     const detailsURL = (element, range) => {
       const url = new URL(element.dataset.applicationDetailUrl, location.href);

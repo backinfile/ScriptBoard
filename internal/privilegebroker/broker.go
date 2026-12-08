@@ -19,11 +19,14 @@ import (
 	"log"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+	fastjson "github.com/segmentio/encoding/json"
 
 	"scriptboard/internal/hostfiles"
 	"scriptboard/internal/hostsecurity"
@@ -1620,7 +1623,7 @@ func capabilityKey(capability string) string {
 
 func readWireRequest(reader io.Reader) (wireRequest, error) {
 	var request wireRequest
-	if err := readBoundedJSONLine(reader, MaxRequestBytes, &request); err != nil {
+	if err := readBoundedJSONLine(reader, MaxRequestBytes, &request, rejectDuplicateJSONKeys); err != nil {
 		return wireRequest{}, err
 	}
 	return request, nil
@@ -1628,13 +1631,13 @@ func readWireRequest(reader io.Reader) (wireRequest, error) {
 
 func readWireResponse(reader io.Reader) (wireResponse, error) {
 	var response wireResponse
-	if err := readBoundedJSONLine(reader, MaxResponseBytes, &response); err != nil {
+	if err := readBoundedJSONLine(reader, MaxResponseBytes, &response, validateResponseKeys); err != nil {
 		return wireResponse{}, err
 	}
 	return response, nil
 }
 
-func readBoundedJSONLine(reader io.Reader, limit int, destination any) error {
+func readBoundedJSONLine(reader io.Reader, limit int, destination any, validate func([]byte) error) error {
 	// Start small so idle terminal polls do not reserve several MiB per frame.
 	buffered := bufio.NewReaderSize(io.LimitReader(reader, int64(limit+1)), 4096)
 	record, err := buffered.ReadBytes('\n')
@@ -1643,7 +1646,7 @@ func readBoundedJSONLine(reader io.Reader, limit int, destination any) error {
 	}
 	record = bytes.TrimSuffix(record, []byte{'\n'})
 	record = bytes.TrimSuffix(record, []byte{'\r'})
-	if err := rejectDuplicateJSONKeys(record); err != nil {
+	if err := validate(record); err != nil {
 		return err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(record))
@@ -1655,6 +1658,52 @@ func readBoundedJSONLine(reader io.Reader, limit int, destination any) error {
 		return errors.New("JSONL record has trailing data")
 	}
 	return nil
+}
+
+// Check response keys without materializing every process-snapshot scalar as a Go token.
+func validateResponseKeys(record []byte) error {
+	if !json.Valid(record) {
+		return errors.New("invalid Broker response JSON")
+	}
+	tokens := fastjson.NewTokenizer(record)
+	defer tokens.Reset(nil)
+	var scopes []map[string]struct{}
+	depth := 0
+	var previous fastjson.RawValue
+	for tokens.Next() {
+		switch {
+		case tokens.Delim == '{':
+			if depth == len(scopes) {
+				scopes = append(scopes, make(map[string]struct{}))
+			}
+			depth++
+		case tokens.Delim == '}':
+			depth--
+			clear(scopes[depth])
+		case tokens.Delim == ':':
+			raw := previous[1 : len(previous)-1]
+			var key string
+			if bytes.IndexByte(raw, '\\') >= 0 || !utf8.Valid(raw) {
+				if err := json.Unmarshal(previous, &key); err != nil {
+					return err
+				}
+			} else {
+				key = string(raw)
+			}
+			seen := scopes[depth-1]
+			if _, exists := seen[key]; exists {
+				return errors.New("privileged Broker response contains a duplicate key")
+			}
+			seen[key] = struct{}{}
+		case tokens.Kind().Class() == fastjson.Num && (len(tokens.Value) > 308 || bytes.ContainsAny(tokens.Value, "eE")):
+			// Match the numeric range accepted by the existing wire decoder's Token method.
+			if _, err := strconv.ParseFloat(string(tokens.Value), 64); err != nil {
+				return err
+			}
+		}
+		previous = tokens.Value
+	}
+	return tokens.Err
 }
 
 func rejectDuplicateJSONKeys(record []byte) error {

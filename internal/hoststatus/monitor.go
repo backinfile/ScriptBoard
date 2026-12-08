@@ -9,6 +9,8 @@ import (
 	"maps"
 	"math"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -209,7 +211,7 @@ type Monitor struct {
 	mu       sync.RWMutex
 	current  Sample
 	previous *RawSample
-	live     []Sample
+	live     sampleWindow
 	bucket   *minuteAccumulator
 
 	cancel context.CancelFunc
@@ -277,6 +279,44 @@ func (m *Monitor) Close() {
 	}
 }
 
+// sampleWindow keeps chronological samples without copying the live window on each tick.
+type sampleWindow struct {
+	slots        []Sample
+	first, count int
+}
+
+func (w *sampleWindow) add(s Sample, interval time.Duration) {
+	const retention = 15 * time.Minute
+	cutoff := s.At.Add(-retention)
+	for w.count > 0 && w.slots[w.first].At.Before(cutoff) {
+		w.slots[w.first] = Sample{}
+		w.first = (w.first + 1) % len(w.slots)
+		w.count--
+	}
+	if w.count == len(w.slots) {
+		size := 2 * w.count
+		if size == 0 {
+			size = int(min(retention/interval+1, 256))
+		}
+		next := make([]Sample, size)
+		w.copyTo(next)
+		w.slots, w.first = next, 0
+	}
+	w.slots[(w.first+w.count)%len(w.slots)] = s
+	w.count++
+}
+
+func (w *sampleWindow) copyTo(dst []Sample) {
+	n := copy(dst[:w.count], w.slots[w.first:])
+	copy(dst[n:w.count], w.slots[:w.first])
+}
+
+func (w *sampleWindow) snapshot() []Sample {
+	dst := make([]Sample, w.count)
+	w.copyTo(dst)
+	return dst
+}
+
 func (m *Monitor) Collect(ctx context.Context) {
 	raw := m.probe.Sample(ctx)
 	if raw.At.IsZero() {
@@ -290,15 +330,7 @@ func (m *Monitor) Collect(ctx context.Context) {
 	if sample.At.IsZero() {
 		return
 	}
-	cutoff := sample.At.Add(-15 * time.Minute)
-	m.live = append(m.live, sample)
-	first := 0
-	for first < len(m.live) && m.live[first].At.Before(cutoff) {
-		first++
-	}
-	if first > 0 {
-		m.live = append([]Sample(nil), m.live[first:]...)
-	}
+	m.live.add(sample, m.options.Interval)
 	bucketAt := sample.At.Truncate(time.Minute)
 	if m.bucket == nil {
 		m.bucket = newMinuteAccumulator(bucketAt)
@@ -453,7 +485,7 @@ func (m *Monitor) Overview(ctx context.Context, selectedRange string) (Overview,
 	result := m.Current()
 	if selectedRange == Range15Minutes {
 		m.mu.RLock()
-		live := append([]Sample(nil), m.live...)
+		live := m.live.snapshot()
 		m.mu.RUnlock()
 		cutoff := m.options.Now().Add(-duration)
 		for _, sample := range live {
@@ -472,22 +504,25 @@ func (m *Monitor) Overview(ctx context.Context, selectedRange string) (Overview,
 	if alignedCutoff.Before(cutoff) {
 		alignedCutoff = alignedCutoff.Add(bucketDuration)
 	}
-	rows, err := m.db.QueryContext(ctx, "SELECT bucket_at, sample_count, average_json, maximum_json FROM host_metric_minutes WHERE bucket_at >= ? ORDER BY bucket_at", alignedCutoff.Unix())
+	rows, err := m.db.QueryContext(ctx, chartHistoryQuery, alignedCutoff.Unix())
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	var bucket *historyAccumulator
+	var timestamp int64
+	var sampleCount int
+	var metrics [len(chartMetricNames)]minuteChartMetric
+	columns := []any{&timestamp, &sampleCount}
+	for i := range metrics {
+		columns = append(columns, &metrics[i].average, &metrics[i].maximum, &metrics[i].count)
+	}
 	for rows.Next() {
-		var timestamp int64
-		var sampleCount int
-		var averageJSON, maximumJSON string
-		if err := rows.Scan(&timestamp, &sampleCount, &averageJSON, &maximumJSON); err != nil {
+		if err := rows.Scan(columns...); err != nil {
 			return result, err
 		}
-		var average persistedMetricValues
-		var maximum MetricValues
-		if json.Unmarshal([]byte(averageJSON), &average) != nil || json.Unmarshal([]byte(maximumJSON), &maximum) != nil {
+		minute, valid := decodeMinuteChart(&metrics, sampleCount)
+		if !valid {
 			continue
 		}
 		at := time.Unix(timestamp, 0).UTC().Truncate(bucketDuration)
@@ -497,7 +532,7 @@ func (m *Monitor) Overview(ctx context.Context, selectedRange string) (Overview,
 			}
 			bucket = newHistoryAccumulator(at)
 		}
-		bucket.add(average.Values, maximum.Values, average.Counts, sampleCount)
+		bucket.add(minute)
 	}
 	if bucket != nil {
 		result.Series = append(result.Series, bucket.point())
@@ -516,68 +551,108 @@ func historyBucketDuration(selectedRange string) time.Duration {
 	}
 }
 
+// Project only chart values so SQLite never copies device JSON into the Web heap.
+var chartMetricNames = [...]string{"cpu.usedPercent", "memory.usedPercent", "storage.usedPercent",
+	"disk.readBytesPerSecond", "disk.writeBytesPerSecond", "network.receivedBytesPerSecond", "network.sentBytesPerSecond"}
+
+var chartHistoryQuery = func() string {
+	columns := []string{"bucket_at", "sample_count"}
+	for _, key := range chartMetricNames {
+		for _, field := range []struct{ column, object string }{
+			{"average_json", "values"}, {"maximum_json", "values"}, {"average_json", "counts"},
+		} {
+			columns = append(columns, fmt.Sprintf(`%s -> '$.%s."%s"'`, field.column, field.object, key))
+		}
+	}
+	// Invalid JSON or non-object metric maps were skipped by the typed legacy reader.
+	return "SELECT " + strings.Join(columns, ",") + ` FROM host_metric_minutes
+		WHERE bucket_at >= ? AND json_valid(average_json) AND json_valid(maximum_json)
+		AND json_type(average_json) IN ('object','null') AND json_type(maximum_json) IN ('object','null')
+		AND coalesce(json_type(average_json,'$.values'),'null') IN ('object','null')
+		AND coalesce(json_type(average_json,'$.counts'),'null') IN ('object','null')
+		AND coalesce(json_type(maximum_json,'$.values'),'null') IN ('object','null')
+		ORDER BY bucket_at`
+}()
+
+// SQLite's -> operator preserves the JSON type, including explicit null and booleans.
+type minuteChartMetric struct{ average, maximum, count sql.NullString }
+
+type chartReading struct {
+	average, maximum sql.NullFloat64
+	count            int64
+}
+
+func chartValue(token sql.NullString) (sql.NullFloat64, bool) {
+	if !token.Valid {
+		return sql.NullFloat64{}, true
+	}
+	if token.String == "null" {
+		return sql.NullFloat64{Valid: true}, true
+	}
+	value, err := strconv.ParseFloat(token.String, 64)
+	return sql.NullFloat64{Float64: value, Valid: true}, err == nil
+}
+
+func decodeMinuteChart(raw *[len(chartMetricNames)]minuteChartMetric, sampleCount int) (values [len(chartMetricNames)]chartReading, valid bool) {
+	for i, metric := range raw {
+		average, ok := chartValue(metric.average)
+		if !ok {
+			return values, false
+		}
+		maximum, ok := chartValue(metric.maximum)
+		if !ok {
+			return values, false
+		}
+		count := int64(0)
+		if metric.count.Valid && metric.count.String != "null" {
+			var err error
+			count, err = strconv.ParseInt(metric.count.String, 10, 64)
+			if err != nil {
+				return values, false
+			}
+		}
+		if count < 1 {
+			count = int64(max(1, sampleCount))
+		}
+		values[i] = chartReading{average, maximum, count}
+	}
+	return values, true
+}
+
 type historyAccumulator struct {
-	at          time.Time
-	weightedSum map[string]float64
-	weight      map[string]int
-	maximum     map[string]float64
-	maximumSet  map[string]bool
+	at      time.Time
+	sum     [len(chartMetricNames)]float64
+	weight  [len(chartMetricNames)]float64
+	maximum map[string]float64
 }
 
 func newHistoryAccumulator(at time.Time) *historyAccumulator {
-	return &historyAccumulator{
-		at: at, weightedSum: map[string]float64{}, weight: map[string]int{},
-		maximum: map[string]float64{}, maximumSet: map[string]bool{},
-	}
+	return &historyAccumulator{at: at, maximum: make(map[string]float64, len(chartMetricNames))}
 }
 
-func (a *historyAccumulator) add(average, maximum map[string]float64, counts map[string]int, sampleCount int) {
-	if sampleCount < 1 {
-		sampleCount = 1
-	}
-	for key, value := range average {
-		if !overviewChartMetric(key) || math.IsNaN(value) || math.IsInf(value, 0) {
-			continue
+func (a *historyAccumulator) add(metrics [len(chartMetricNames)]chartReading) {
+	for i, metric := range metrics {
+		if metric.average.Valid {
+			a.sum[i] += metric.average.Float64 * float64(metric.count)
+			a.weight[i] += float64(metric.count)
 		}
-		metricSampleCount := sampleCount
-		if count, ok := counts[key]; ok && count > 0 {
-			metricSampleCount = count
+		if metric.maximum.Valid {
+			key := chartMetricNames[i]
+			if previous, exists := a.maximum[key]; !exists || metric.maximum.Float64 > previous {
+				a.maximum[key] = metric.maximum.Float64
+			}
 		}
-		a.weightedSum[key] += value * float64(metricSampleCount)
-		a.weight[key] += metricSampleCount
-	}
-	for key, value := range maximum {
-		if !overviewChartMetric(key) || math.IsNaN(value) || math.IsInf(value, 0) {
-			continue
-		}
-		if !a.maximumSet[key] || value > a.maximum[key] {
-			a.maximum[key] = value
-			a.maximumSet[key] = true
-		}
-	}
-}
-
-func overviewChartMetric(key string) bool {
-	switch key {
-	case "cpu.usedPercent", "memory.usedPercent", "storage.usedPercent",
-		"disk.readBytesPerSecond", "disk.writeBytesPerSecond",
-		"network.receivedBytesPerSecond", "network.sentBytesPerSecond":
-		return true
-	default:
-		return false
 	}
 }
 
 func (a *historyAccumulator) point() SeriesPoint {
-	average := make(map[string]float64, len(a.weightedSum))
-	for key, sum := range a.weightedSum {
-		average[key] = sum / float64(a.weight[key])
+	average := make(map[string]float64, len(chartMetricNames))
+	for i, key := range chartMetricNames {
+		if a.weight[i] > 0 {
+			average[key] = a.sum[i] / a.weight[i]
+		}
 	}
-	return SeriesPoint{
-		At:      a.at,
-		Average: MetricValues{Values: average},
-		Maximum: MetricValues{Values: a.maximum},
-	}
+	return SeriesPoint{At: a.at, Average: MetricValues{Values: average}, Maximum: MetricValues{Values: a.maximum}}
 }
 
 func rangeDuration(value string) (time.Duration, bool) {

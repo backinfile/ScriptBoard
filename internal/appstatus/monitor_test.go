@@ -840,3 +840,38 @@ func openStore(t *testing.T) *sql.DB {
 	}
 	return db
 }
+
+func TestProcessCounterResetAndExit(t *testing.T) {
+	start := time.Unix(1800000000, 0).UTC()
+	process := appstatus.RawProcess{PID: 42, CreatedAt: start, Name: "worker", ExecutablePath: "/bin/worker", CPUSeconds: 10, ReadBytes: 100, WriteBytes: 50}
+	reset := process
+	reset.CPUSeconds = 2
+	probe := &snapshotProbe{snapshots: []appstatus.RawSnapshot{
+		{CollectedAt: start, Processes: []appstatus.RawProcess{process}},
+		{CollectedAt: start.Add(5 * time.Second), Processes: []appstatus.RawProcess{reset}},
+		{CollectedAt: start.Add(10 * time.Second)},
+		{CollectedAt: start.Add(15 * time.Second), Processes: []appstatus.RawProcess{process}},
+	}}
+	m, err := appstatus.New(openStore(t), probe, appstatus.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range probe.snapshots {
+		if err := m.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		v, err := m.View(context.Background(), appstatus.Query{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			if len(v.Applications) != 0 {
+				t.Fatal("exited process still present")
+			}
+			continue
+		}
+		if len(v.Applications) != 1 || v.Applications[0].RateAvailable {
+			t.Fatalf("snapshot %d: %v", i, v.Applications)
+		}
+	}
+}

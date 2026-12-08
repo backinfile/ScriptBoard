@@ -106,6 +106,12 @@ type View struct {
 	Errors          map[string]string `json:"errors,omitempty"`
 }
 
+// Only the counters used to derive rates need a second copy between snapshots.
+type processCounters struct {
+	CPUSeconds            float64
+	ReadBytes, WriteBytes uint64
+}
+
 type processIdentity struct {
 	PID       int32
 	CreatedAt int64
@@ -119,7 +125,7 @@ type Monitor struct {
 	refreshMu          sync.Mutex
 	mu                 sync.RWMutex
 	current            RawSnapshot
-	previous           map[processIdentity]RawProcess
+	previous           map[processIdentity]processCounters
 	apps               []Application
 	metricCleanupAt    time.Time
 	lastDockerMetricAt time.Time
@@ -161,9 +167,11 @@ func (m *Monitor) Refresh(ctx context.Context) error {
 
 	m.mu.Lock()
 	apps := deriveApplications(raw, m.previous, m.current.CollectedAt, m.options.HostOS)
-	previous := make(map[processIdentity]RawProcess, len(raw.Processes))
+	previous := make(map[processIdentity]processCounters, len(raw.Processes))
 	for _, process := range raw.Processes {
-		previous[identityForProcess(process)] = process
+		if !process.KernelThread && !process.CreatedAt.IsZero() {
+			previous[identityForProcess(process)] = processCounters{process.CPUSeconds, process.ReadBytes, process.WriteBytes}
+		}
 	}
 	m.current = raw
 	m.previous = previous
@@ -515,7 +523,7 @@ func (m *Monitor) migrateHostPinsToApplicationNames(ctx context.Context) error {
 	return transaction.Commit()
 }
 
-func deriveApplications(raw RawSnapshot, previous map[processIdentity]RawProcess, previousAt time.Time, hostOS string) []Application {
+func deriveApplications(raw RawSnapshot, previous map[processIdentity]processCounters, previousAt time.Time, hostOS string) []Application {
 	type aggregate struct {
 		application Application
 		cpuSeconds  float64

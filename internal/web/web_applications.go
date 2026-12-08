@@ -19,6 +19,21 @@ type applicationsPageView struct {
 	CanManage bool
 }
 
+type applicationRowView struct {
+	appstatus.Application
+	Locale    webLocale
+	CSRFToken string
+	CanManage bool
+}
+
+func (p applicationsPageView) Row(app appstatus.Application) applicationRowView {
+	return applicationRowView{app, p.Locale, p.CSRFToken, p.CanManage}
+}
+
+func (p applicationsPageView) RowPrototype() applicationRowView {
+	return p.Row(appstatus.Application{ID: "prototype", Running: true, Pinnable: true})
+}
+
 func applicationSortURL(query appstatus.Query, field string) string {
 	direction := "desc"
 	if query.Sort == field && query.Direction == "desc" {

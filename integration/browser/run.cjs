@@ -635,8 +635,16 @@ async function assertApplicationMonitoring(page, baseURL) {
   const runningRefresh = page.locator('[data-applications-refresh="running"]');
   assert.equal(await pinnedRefresh.getAttribute("aria-checked"), "true");
   assert.equal(await runningRefresh.getAttribute("aria-checked"), "false");
+  // Both live lists consume the same filtered JSON snapshot and keep existing rows mounted.
+  const firstRow = page.locator("[data-running-applications-list] [data-application-row]").first();
+  const firstNode = await firstRow.elementHandle();
+  const snapshotRequest = page.waitForResponse(response => new URL(response.url()).pathname === "/monitor/applications/data" && response.ok());
   await runningRefresh.click();
   assert.equal(await runningRefresh.getAttribute("aria-checked"), "true");
+  const snapshot = await (await snapshotRequest).json();
+  await page.waitForFunction(stamp => document.querySelector('[data-applications-refresh-time="running"]').dateTime === stamp, snapshot.collectedAt);
+  assert.equal(await firstNode.evaluate(node => node.isConnected), true, "live refresh replaced an existing row");
+  await firstNode.dispose();
   await runningRefresh.click();
   assert.equal(await runningRefresh.getAttribute("aria-checked"), "false");
 

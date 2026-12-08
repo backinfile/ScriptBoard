@@ -456,3 +456,48 @@ func TestMonitorKeepsPartialDataAggregatesStorageAndReportsMostConstrainedReleva
 		t.Fatalf("low critical volume was not reported: %#v", overview.Errors)
 	}
 }
+
+func TestSampleWindowWrapAndExpiry(t *testing.T) {
+	var w sampleWindow
+	start := time.Unix(1800000000, 0).UTC()
+	for i := range 44 {
+		w.add(Sample{At: start.Add(time.Duration(i) * time.Minute), Process: &Process{}}, time.Minute)
+	}
+	snapshot := w.snapshot()
+	if len(snapshot) != 16 || snapshot[0].At != start.Add(28*time.Minute) || snapshot[15].At != start.Add(43*time.Minute) {
+		t.Fatalf("wrong live window: %v", snapshot)
+	}
+	w.add(Sample{At: start.Add(2 * time.Hour)}, time.Minute)
+	if len(w.snapshot()) != 1 || snapshot[0].Process == nil {
+		t.Fatal("expiry affected the returned snapshot")
+	}
+	for _, entry := range w.slots {
+		if entry.Process != nil {
+			t.Fatal("expired process retained")
+		}
+	}
+}
+
+func TestChartProjectionSkipsBadMinutesAndPreservesZero(t *testing.T) {
+	db := openMonitorDB(t)
+	now := time.Unix(1800000000, 0).UTC()
+	for i, value := range []string{"{", "[]", `{"values":[]}`, `{"counts":false}`, `{"values":{"memory.usedPercent":true}}`, `{"values":{"memory.usedPercent":"2"}}`, `{"values":{"memory.usedPercent":0}}`, `{"values":{"cpu.usedPercent":null}}`} {
+		if _, err := db.Exec("INSERT INTO host_metric_minutes VALUES(?,2,?,?)", now.Add(time.Duration(i-8)*time.Minute).Unix(), value, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := New(db, &sequenceProbe{}, Options{Now: func() time.Time { return now }, SkipInitialCleanup: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Overview(context.Background(), Range1Hour)
+	if err != nil || len(got.Series) != 2 {
+		t.Fatalf("series=%v err=%v", got.Series, err)
+	}
+	for i, k := range []string{"memory.usedPercent", "cpu.usedPercent"} {
+		v, ok := got.Series[i].Average.Values[k]
+		if !ok || v != 0 || len(got.Series[i].Average.Values) != 1 {
+			t.Fatal(got.Series[i])
+		}
+	}
+}

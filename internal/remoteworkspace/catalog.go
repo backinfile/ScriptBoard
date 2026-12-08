@@ -57,7 +57,8 @@ type Service struct {
 	monitorActive   int
 	samples         map[string]*monitorState
 	life            context.Context
-	start           sync.Once
+	started         bool
+	monitorWorkers  sync.WaitGroup
 	cancel          context.CancelFunc
 }
 
@@ -67,8 +68,16 @@ func New(db *sql.DB, vault *secretstore.Store) *Service {
 
 	return s
 }
-func (s *Service) Start() { s.start.Do(func() { go s.maintain(s.life) }) }
-func id() string          { return rand.Text() }
+func (s *Service) Start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.life.Err() != nil {
+		return
+	}
+	s.started = true
+	s.monitorWorkers.Go(func() { s.maintain(s.life) })
+}
+func id() string { return rand.Text() }
 
 type scanner interface{ Scan(...any) error }
 

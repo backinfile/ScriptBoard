@@ -170,3 +170,22 @@ func (fixture *fixtureExecutor) Execute(_ context.Context, request ExecutionRequ
 	fixture.parameters = append(json.RawMessage(nil), request.Parameters...)
 	return nil
 }
+
+func TestResponseKeyScanMatchesWireChecks(t *testing.T) {
+	for _, record := range []string{
+		`{"a":[{},1,[null],{"pid":1},{"pid":2}]}`,
+		`{"a":1,"\u0061":2}`, `[{"outer":{"x":1,"x":2}}]`,
+		`{"a":"x","b":null}`, `{"a":1e400}`, `{"a":true} []`, `{"a":[`,
+	} {
+		want := rejectDuplicateJSONKeys([]byte(record))
+		got := validateResponseKeys([]byte(record))
+		if (want == nil) != (got == nil) {
+			t.Fatalf("record %s: old=%v new=%v", record, want, got)
+		}
+	}
+	for _, record := range []string{`{"unexpected":1}` + "\n", `{"status":"ok"} []` + "\n", `{"status":`, strings.Repeat(" ", MaxResponseBytes+1) + "\n"} {
+		if _, err := readWireResponse(strings.NewReader(record)); err == nil {
+			t.Fatal("accepted invalid wire response")
+		}
+	}
+}

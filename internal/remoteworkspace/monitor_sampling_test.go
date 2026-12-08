@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"net"
@@ -363,5 +364,42 @@ func TestSamplingReusesSSHAndReopensAfterRouteChanges(t *testing.T) {
 	case <-closed:
 	case <-time.After(4 * time.Second):
 		t.Fatal("disabling monitoring did not disconnect the SSH server")
+	}
+}
+
+type pendingMonitorConnection struct {
+	entered, canceled, release chan struct{}
+}
+
+func (p pendingMonitorConnection) Driver() driver.Driver { return nil }
+func (p pendingMonitorConnection) Connect(ctx context.Context) (driver.Conn, error) {
+	close(p.entered)
+	<-ctx.Done()
+	close(p.canceled)
+	<-p.release
+	return nil, ctx.Err()
+}
+
+func TestCloseWaitsForMonitorDatabaseRead(t *testing.T) {
+	conn := pendingMonitorConnection{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	db := sql.OpenDB(conn)
+	defer db.Close()
+	s := New(db, nil)
+	s.Start()
+	<-conn.entered
+	closed := make(chan struct{})
+	go func() { s.Close(); close(closed) }()
+	<-conn.canceled
+	select {
+	case <-closed:
+		close(conn.release)
+		t.Fatal("Close returned before the canceled database read released its connection")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(conn.release)
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("monitor did not finish shutting down")
 	}
 }

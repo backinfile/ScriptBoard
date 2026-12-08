@@ -15,7 +15,9 @@ FORM: Flat measurement rails and a responsive record ledger; no control-plane ac
   <title>{{t .Locale "applications.title"}} · ScriptBoard</title>
 </head>
 <body>
-<main class="workspace applications-page" data-applications-page data-applications-url="/monitor/applications/data" data-refresh-unavailable="{{t .Locale "applications.refresh_unavailable"}}">
+<main class="workspace applications-page" data-applications-page data-applications-url="/monitor/applications/data"
+  data-running="{{t .Locale "applications.running"}}" data-stopped="{{t .Locale "applications.stopped"}}" data-processes="{{t .Locale "applications.processes"}}" data-threads="{{t .Locale "applications.threads"}}" data-open-details="{{t .Locale "applications.open_details"}}" data-more-actions="{{t .Locale "applications.more_actions"}}" data-pin="{{t .Locale "applications.pin"}}" data-unpin="{{t .Locale "applications.unpin"}}" data-showing="{{t .Locale "applications.showing"}}" data-top-limit="{{t .Locale "applications.top_100"}}" data-host-application="{{t .Locale "applications.host_application"}}"
+  data-refresh-unavailable="{{t .Locale "applications.refresh_unavailable"}}">
   <header class="page-heading primary-page-heading applications-heading">
     <div>
       <p class="page-eyebrow">{{t .Locale "applications.eyebrow"}}</p>
@@ -25,8 +27,8 @@ FORM: Flat measurement rails and a responsive record ledger; no control-plane ac
   </header>
 
   <dl class="fact-strip applications-fact-strip" aria-label="{{t .Locale "applications.snapshot_facts"}}">
-    <div><dt>{{t .Locale "applications.host_count"}}</dt><dd>{{.HostCount}}</dd></div>
-    <div><dt>{{t .Locale "applications.pinned_count"}}</dt><dd>{{len .Pinned}}</dd></div>
+    <div><dt>{{t .Locale "applications.host_count"}}</dt><dd data-host-count>{{.HostCount}}</dd></div>
+    <div><dt>{{t .Locale "applications.pinned_count"}}</dt><dd data-pinned-count>{{len .Pinned}}</dd></div>
     <div><dt>{{t .Locale "applications.pin_live_update"}}</dt><dd class="application-live-fact" data-pinned-live-fact data-state="on">{{t .Locale "applications.live_on"}}</dd></div>
   </dl>
 
@@ -40,33 +42,9 @@ FORM: Flat measurement rails and a responsive record ledger; no control-plane ac
     </header>
     <div class="pinned-application-list" data-pinned-applications>
       {{range .Pinned}}
-      <article class="application-record pinned-application" tabindex="0" aria-haspopup="dialog" aria-label="{{t $.Locale "applications.open_details"}} {{.Name}}" data-application-row data-application-mode="pinned" data-application-running="{{if .Running}}true{{else}}false{{end}}" data-application-id="{{.ID}}" data-application-name="{{.Name}}" data-application-kind="{{.Kind}}" data-application-kind-label="{{t $.Locale "applications.host_application"}}" data-application-technical="{{.Technical}}" data-application-status="{{if .Running}}{{t $.Locale "applications.running"}}{{else}}{{t $.Locale "applications.stopped"}}{{end}}" data-application-cpu="{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}–{{end}}" data-application-memory="{{humanBytes .MemoryBytes}}" data-application-io="{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}} / {{humanRate .WriteBytesPerSecond}}{{else}}–{{end}}" data-application-detail-url="/monitor/applications/{{.ID}}/details">
-        <div class="pinned-application__summary">
-          <div class="pinned-application__identity">
-            <span data-lucide="app-window" aria-hidden="true"></span>
-            <div><h3>{{.Name}}</h3><p title="{{.Technical}}">{{.Technical}}</p><small>{{if .Running}}{{t $.Locale "applications.running"}}{{else}}{{t $.Locale "applications.stopped"}}{{end}} · {{.ProcessCount}} {{t $.Locale "applications.processes"}}</small></div>
-          </div>
-          <dl class="pinned-application__metrics">
-            <div><dt>CPU</dt><dd>{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}&ndash;{{end}}<small>{{t $.Locale "applications.current_value"}}</small></dd></div>
-            <div><dt>{{t $.Locale "applications.memory"}}</dt><dd>{{humanBytes .MemoryBytes}}<small>{{percent .MemoryPercent}}</small></dd></div>
-            <div><dt>{{t $.Locale "applications.disk_io"}}</dt><dd>{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}} / {{humanRate .WriteBytesPerSecond}}{{else}}&ndash;{{end}}<small>{{t $.Locale "applications.read"}} / {{t $.Locale "applications.write"}}</small></dd></div>
-          </dl>
-          <div class="pinned-application__actions">
-            <span class="application-record__cue" data-lucide="chevron-right" aria-hidden="true"></span>
-            {{if $.CanManage}}<details class="action-menu pinned-application__menu">
-              <summary aria-label="{{t $.Locale "applications.more_actions"}} {{.Name}}"><span data-lucide="ellipsis" aria-hidden="true"></span></summary>
-              <div>
-                <form method="post" action="/monitor/applications/{{.ID}}/move"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="direction" value="top"><button type="submit" {{if not .CanMoveUp}}disabled{{end}}><span data-lucide="arrow-up-to-line" aria-hidden="true"></span>{{t $.Locale "applications.move_top"}}</button></form>
-                <form method="post" action="/monitor/applications/{{.ID}}/move"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="direction" value="up"><button type="submit" {{if not .CanMoveUp}}disabled{{end}}><span data-lucide="arrow-up" aria-hidden="true"></span>{{t $.Locale "applications.move_up"}}</button></form>
-                <form method="post" action="/monitor/applications/{{.ID}}/move"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><input type="hidden" name="direction" value="down"><button type="submit" {{if not .CanMoveDown}}disabled{{end}}><span data-lucide="arrow-down" aria-hidden="true"></span>{{t $.Locale "applications.move_down"}}</button></form>
-                <form method="post" action="/monitor/applications/{{.ID}}/unpin"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="action-menu__danger" type="submit"><span data-lucide="pin-off" aria-hidden="true"></span>{{t $.Locale "applications.unpin"}}</button></form>
-              </div>
-            </details>{{end}}
-          </div>
-        </div>
-      </article>
+      {{template "pinned-application-row" ($.Row .)}}
       {{else}}
-      <div class="applications-empty"><span data-lucide="pin" aria-hidden="true"></span><p>{{t .Locale "applications.no_pins"}}</p><a href="#running-applications">{{t .Locale "applications.find_running"}}</a></div>
+      {{template "pinned-application-empty" .}}
       {{end}}
     </div>
   </section>
@@ -121,26 +99,10 @@ FORM: Flat measurement rails and a responsive record ledger; no control-plane ac
         </thead>
         <tbody data-running-applications-list>
           {{range .Applications}}
-          <tr class="application-running-row" tabindex="0" aria-haspopup="dialog" aria-label="{{t $.Locale "applications.open_details"}} {{.Name}}" data-application-row data-application-mode="runtime" data-application-running="true" data-kind="{{.Kind}}" data-application-id="{{.ID}}" data-application-name="{{.Name}}" data-application-kind="{{.Kind}}" data-application-kind-label="{{t $.Locale "applications.host_application"}}" data-application-technical="{{.Technical}}" data-application-status="{{t $.Locale "applications.running"}}" data-application-cpu="{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}–{{end}}" data-application-memory="{{humanBytes .MemoryBytes}}" data-application-io="{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}} / {{humanRate .WriteBytesPerSecond}}{{else}}–{{end}}" data-application-detail-url="/monitor/applications/{{.ID}}/details">
-            <td class="application-running-pin" data-label="{{t $.Locale "applications.pin"}}">
-              {{if $.CanManage}}{{if .Pinnable}}<form method="post" action="/monitor/applications/{{.ID}}/{{if .Pinned}}unpin{{else}}pin{{end}}"><input type="hidden" name="csrf_token" value="{{$.CSRFToken}}"><button class="icon-button{{if .Pinned}} is-selected{{end}}" type="submit" aria-label="{{if .Pinned}}{{t $.Locale "applications.unpin"}}{{else}}{{t $.Locale "applications.pin"}}{{end}} {{.Name}}"><span data-lucide="pin" aria-hidden="true"></span></button></form>{{else}}<span class="application-restricted" title="{{t $.Locale "applications.identity_restricted"}}"><span data-lucide="shield-alert" aria-hidden="true"></span></span>{{end}}{{end}}
-            </td>
-            <td class="application-table-identity" data-label="{{t $.Locale "applications.application"}}">
-              <div class="application-table-identity__content">
-                <span data-lucide="app-window" aria-hidden="true"></span>
-                <div><strong>{{.Name}}</strong><code title="{{.Technical}}">{{.Technical}}</code><small>{{t $.Locale "applications.running"}} · {{.ThreadCount}} {{t $.Locale "applications.threads"}}</small></div>
-              </div>
-            </td>
-            <td class="application-table-metric" data-label="CPU"><strong>{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}&ndash;{{end}}</strong><small>{{t $.Locale "applications.current_value"}}</small></td>
-            <td class="application-table-metric" data-label="{{t $.Locale "applications.memory"}}"><strong>{{humanBytes .MemoryBytes}}</strong><small>{{percent .MemoryPercent}}</small></td>
-            <td class="application-table-metric" data-label="{{t $.Locale "applications.read"}}"><strong>{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}}{{else}}&ndash;{{end}}</strong><small>{{t $.Locale "applications.disk_io"}}</small></td>
-            <td class="application-table-metric" data-label="{{t $.Locale "applications.write"}}"><strong>{{if .RateAvailable}}{{humanRate .WriteBytesPerSecond}}{{else}}&ndash;{{end}}</strong><small>{{t $.Locale "applications.disk_io"}}</small></td>
-            <td class="application-table-metric" data-label="{{t $.Locale "applications.processes"}}"><strong>{{.ProcessCount}}</strong><small>{{t $.Locale "applications.processes"}}</small></td>
-            <td class="application-running-table__open"><span class="application-record__cue" data-lucide="chevron-right" aria-hidden="true"></span></td>
-          </tr>
+          {{template "running-application-row" ($.Row .)}}
           {{else}}
-          <tr><td colspan="8"><div class="applications-empty"><span data-lucide="search-x" aria-hidden="true"></span><p>{{t .Locale "applications.no_results"}}</p></div></td></tr>
-          {{end}}
+      {{template "running-application-empty" .}}
+      {{end}}
         </tbody>
       </table>
     </div>
@@ -205,6 +167,63 @@ FORM: Flat measurement rails and a responsive record ledger; no control-plane ac
       </div>
     </aside>
   </div>
+  <template data-prototype="pinned">{{template "pinned-application-row" .RowPrototype}}</template>
+  <template data-prototype="running">{{template "running-application-row" .RowPrototype}}</template>
+  <template data-prototype="pinned-empty">{{template "pinned-application-empty" .}}</template>
+  <template data-prototype="running-empty">{{template "running-application-empty" .}}</template>
+  {{if .CanManage}}<template data-prototype="restricted"><span class="application-restricted" title="{{t .Locale "applications.identity_restricted"}}"><span data-lucide="shield-alert" aria-hidden="true"></span></span></template>{{end}}
 </main>
 </body>
 </html>
+
+{{define "pinned-application-row"}}
+<article class="application-record pinned-application" tabindex="0" aria-haspopup="dialog" aria-label="{{t .Locale "applications.open_details"}} {{.Name}}" data-application-row data-application-mode="pinned" data-application-running="{{if .Running}}true{{else}}false{{end}}" data-application-id="{{.ID}}" data-application-name="{{.Name}}" data-application-kind="{{.Kind}}" data-application-kind-label="{{t .Locale "applications.host_application"}}" data-application-technical="{{.Technical}}" data-application-status="{{if .Running}}{{t .Locale "applications.running"}}{{else}}{{t .Locale "applications.stopped"}}{{end}}" data-application-cpu="{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}–{{end}}" data-application-memory="{{humanBytes .MemoryBytes}}" data-application-io="{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}} / {{humanRate .WriteBytesPerSecond}}{{else}}–{{end}}" data-application-detail-url="/monitor/applications/{{.ID}}/details">
+        <div class="pinned-application__summary">
+          <div class="pinned-application__identity">
+            <span data-lucide="app-window" aria-hidden="true"></span>
+            <div><h3>{{.Name}}</h3><p title="{{.Technical}}">{{.Technical}}</p><small>{{if .Running}}{{t .Locale "applications.running"}}{{else}}{{t .Locale "applications.stopped"}}{{end}} · {{.ProcessCount}} {{t .Locale "applications.processes"}}</small></div>
+          </div>
+          <dl class="pinned-application__metrics">
+            <div><dt>CPU</dt><dd><span>{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}&ndash;{{end}}</span><small>{{t .Locale "applications.current_value"}}</small></dd></div>
+            <div><dt>{{t .Locale "applications.memory"}}</dt><dd><span>{{humanBytes .MemoryBytes}}</span><small>{{percent .MemoryPercent}}</small></dd></div>
+            <div><dt>{{t .Locale "applications.disk_io"}}</dt><dd><span>{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}} / {{humanRate .WriteBytesPerSecond}}{{else}}&ndash;{{end}}</span><small>{{t .Locale "applications.read"}} / {{t .Locale "applications.write"}}</small></dd></div>
+          </dl>
+          <div class="pinned-application__actions">
+            <span class="application-record__cue" data-lucide="chevron-right" aria-hidden="true"></span>
+            {{if .CanManage}}<details class="action-menu pinned-application__menu">
+              <summary aria-label="{{t .Locale "applications.more_actions"}} {{.Name}}"><span data-lucide="ellipsis" aria-hidden="true"></span></summary>
+              <div>
+                <form method="post" action="/monitor/applications/{{.ID}}/move"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="direction" value="top"><button type="submit" {{if not .CanMoveUp}}disabled{{end}}><span data-lucide="arrow-up-to-line" aria-hidden="true"></span>{{t .Locale "applications.move_top"}}</button></form>
+                <form method="post" action="/monitor/applications/{{.ID}}/move"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="direction" value="up"><button type="submit" {{if not .CanMoveUp}}disabled{{end}}><span data-lucide="arrow-up" aria-hidden="true"></span>{{t .Locale "applications.move_up"}}</button></form>
+                <form method="post" action="/monitor/applications/{{.ID}}/move"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="direction" value="down"><button type="submit" {{if not .CanMoveDown}}disabled{{end}}><span data-lucide="arrow-down" aria-hidden="true"></span>{{t .Locale "applications.move_down"}}</button></form>
+                <form method="post" action="/monitor/applications/{{.ID}}/unpin"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button class="action-menu__danger" type="submit"><span data-lucide="pin-off" aria-hidden="true"></span>{{t .Locale "applications.unpin"}}</button></form>
+              </div>
+            </details>{{end}}
+          </div>
+        </div>
+      </article>
+{{end}}
+
+{{define "pinned-application-empty"}}<div class="applications-empty"><span data-lucide="pin" aria-hidden="true"></span><p>{{t .Locale "applications.no_pins"}}</p><a href="#running-applications">{{t .Locale "applications.find_running"}}</a></div>{{end}}
+
+{{define "running-application-row"}}
+<tr class="application-running-row" tabindex="0" aria-haspopup="dialog" aria-label="{{t .Locale "applications.open_details"}} {{.Name}}" data-application-row data-application-mode="runtime" data-application-running="true" data-kind="{{.Kind}}" data-application-id="{{.ID}}" data-application-name="{{.Name}}" data-application-kind="{{.Kind}}" data-application-kind-label="{{t .Locale "applications.host_application"}}" data-application-technical="{{.Technical}}" data-application-status="{{t .Locale "applications.running"}}" data-application-cpu="{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}–{{end}}" data-application-memory="{{humanBytes .MemoryBytes}}" data-application-io="{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}} / {{humanRate .WriteBytesPerSecond}}{{else}}–{{end}}" data-application-detail-url="/monitor/applications/{{.ID}}/details">
+            <td class="application-running-pin" data-label="{{t .Locale "applications.pin"}}">
+              {{if .CanManage}}{{if .Pinnable}}<form method="post" action="/monitor/applications/{{.ID}}/{{if .Pinned}}unpin{{else}}pin{{end}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><button class="icon-button{{if .Pinned}} is-selected{{end}}" type="submit" aria-label="{{if .Pinned}}{{t .Locale "applications.unpin"}}{{else}}{{t .Locale "applications.pin"}}{{end}} {{.Name}}"><span data-lucide="pin" aria-hidden="true"></span></button></form>{{else}}<span class="application-restricted" title="{{t .Locale "applications.identity_restricted"}}"><span data-lucide="shield-alert" aria-hidden="true"></span></span>{{end}}{{end}}
+            </td>
+            <td class="application-table-identity" data-label="{{t .Locale "applications.application"}}">
+              <div class="application-table-identity__content">
+                <span data-lucide="app-window" aria-hidden="true"></span>
+                <div><strong>{{.Name}}</strong><code title="{{.Technical}}">{{.Technical}}</code><small>{{t .Locale "applications.running"}} · {{.ThreadCount}} {{t .Locale "applications.threads"}}</small></div>
+              </div>
+            </td>
+            <td class="application-table-metric" data-label="CPU"><strong>{{if .RateAvailable}}{{percent .CPUPercent}}{{else}}&ndash;{{end}}</strong><small>{{t .Locale "applications.current_value"}}</small></td>
+            <td class="application-table-metric" data-label="{{t .Locale "applications.memory"}}"><strong>{{humanBytes .MemoryBytes}}</strong><small>{{percent .MemoryPercent}}</small></td>
+            <td class="application-table-metric" data-label="{{t .Locale "applications.read"}}"><strong>{{if .RateAvailable}}{{humanRate .ReadBytesPerSecond}}{{else}}&ndash;{{end}}</strong><small>{{t .Locale "applications.disk_io"}}</small></td>
+            <td class="application-table-metric" data-label="{{t .Locale "applications.write"}}"><strong>{{if .RateAvailable}}{{humanRate .WriteBytesPerSecond}}{{else}}&ndash;{{end}}</strong><small>{{t .Locale "applications.disk_io"}}</small></td>
+            <td class="application-table-metric" data-label="{{t .Locale "applications.processes"}}"><strong>{{.ProcessCount}}</strong><small>{{t .Locale "applications.processes"}}</small></td>
+            <td class="application-running-table__open"><span class="application-record__cue" data-lucide="chevron-right" aria-hidden="true"></span></td>
+          </tr>
+{{end}}
+
+{{define "running-application-empty"}}<tr><td colspan="8"><div class="applications-empty"><span data-lucide="search-x" aria-hidden="true"></span><p>{{t .Locale "applications.no_results"}}</p></div></td></tr>{{end}}

@@ -350,6 +350,9 @@ func (v *monitorState) stopSampling() *connection {
 func (s *Service) scheduleSamples(ctx context.Context, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.life.Err() != nil {
+		return
+	}
 	for key, v := range s.samples {
 		if s.monitorActive >= maxConcurrentSamples {
 			break
@@ -360,10 +363,10 @@ func (s *Service) scheduleSamples(ctx context.Context, now time.Time) {
 		run, cancel := context.WithCancel(ctx)
 		v.cancelSample = cancel
 		s.monitorActive++
-		go func() {
+		s.monitorWorkers.Go(func() {
 			defer cancel()
 			s.sample(run, key, v, now)
-		}()
+		})
 	}
 }
 
@@ -485,4 +488,9 @@ func (s *Service) invalidate(key string) {
 		v.close()
 	}
 }
-func (s *Service) Close() { s.cancel(); s.invalidate("") }
+func (s *Service) Close() {
+	s.cancel()
+	s.invalidate("")
+	// Finish canceled catalog reads and samplers before the owner closes SQLite.
+	s.monitorWorkers.Wait()
+}
