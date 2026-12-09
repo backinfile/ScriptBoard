@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.17.0 adds a browser-based SSH workspace with SFTP and port forwarding. Database connections can use an SSH jump host. [Release notes (Chinese)](./docs/RELEASE_NOTES.md) · [Upgrade a managed Linux v2.16.4 installation (Chinese)](./docs/upgrade-linux-v2.17.0.md)
+v2.18.0 adds 22 MCP host file tools with separate OAuth scopes for read and write access. [Release notes (Chinese)](./docs/RELEASE_NOTES.md) · [Upgrade a managed Linux v2.16.4 installation (Chinese)](./docs/upgrade-linux-v2.17.0.md)
 
 [简体中文](./README.md) | English
 
@@ -203,6 +203,8 @@ claude mcp add --transport http scriptboard http://127.0.0.1:8787/mcp
 ```
 
 Observe access covers host status, Quick Runs, run history, schedules and website health. Filter runs by status or source, then use a returned `run_id` for details and logs. With `scriptboard.execute`, operators and higher roles can start published Quick Runs and stop runs subject to their role and ownership.
+
+Operators and higher roles can authorize `scriptboard.host_files.read` to browse, search, and download host files and view logs and permissions. Maintainers and administrators can authorize `scriptboard.host_files.write` to upload, edit, move files, change permissions, and manage trash. Write access includes read access. Moving files, changing permissions, and emptying trash require authorization within the last 10 minutes.
 
 Disable the complete MCP/OAuth route set in YAML with:
 

@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.17.0 新增浏览器 SSH 工作台、SFTP 和端口转发，数据库连接可使用 SSH 跳板。[发布说明](./docs/RELEASE_NOTES.md) · [Linux v2.16.4 受管安装升级步骤](./docs/upgrade-linux-v2.17.0.md)
+v2.18.0 新增 22 项 MCP 主机文件工具，通过 OAuth 分别授权读取和写入。[发布说明](./docs/RELEASE_NOTES.md) · [Linux v2.16.4 受管安装升级步骤](./docs/upgrade-linux-v2.17.0.md)
 
 简体中文 | [English](./README_EN.md)
 
