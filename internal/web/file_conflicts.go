@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -216,66 +217,62 @@ func (a *App) uploadConflicts(response http.ResponseWriter, request *http.Reques
 }
 
 func (a *App) commitTrashRestore(ctx context.Context, id, stored, destination string, overwrite bool) error {
-	transaction, err := a.db.Begin()
-	if err != nil {
-		return err
-	}
 	var displaced *hostfiles.Trashed
+	var displacedID string
 	restored := false
-	rollback := func() error {
-		var rollbackErr error
+	rollback := func(cause error) error {
+		cleanup := context.WithoutCancel(ctx)
 		if restored {
-			if _, err := a.hostMoveToTrash(ctx, destination, id); err != nil {
-				rollbackErr = fmt.Errorf("return restored entry to trash: %w", err)
+			if _, err := a.hostMoveToTrash(cleanup, destination, id); err != nil {
+				return errors.Join(cause, fmt.Errorf("return restored entry to trash: %w", err))
 			}
 		}
-		if displaced != nil && rollbackErr == nil {
-			if err := a.hostRestoreFromTrash(ctx, displaced.StoredPath, displaced.OriginalPath); err != nil {
-				rollbackErr = fmt.Errorf("restore overwritten entry: %w", err)
+		if displaced != nil {
+			if err := a.hostRestoreFromTrash(cleanup, displaced.StoredPath, displaced.OriginalPath); err != nil {
+				return errors.Join(cause, fmt.Errorf("restore overwritten entry: %w", err))
 			}
 		}
-		_ = transaction.Rollback()
-		return rollbackErr
+		return cause
 	}
 	if overwrite {
-		displacedID, tokenErr := randomToken(18)
-		if tokenErr != nil {
-			_ = transaction.Rollback()
-			return fmt.Errorf("无法创建覆盖事务: %w", tokenErr)
+		var err error
+		displacedID, err = randomToken(18)
+		if err != nil {
+			return err
 		}
-		moved, moveErr := a.hostMoveToTrash(ctx, destination, displacedID)
-		if moveErr != nil {
-			_ = transaction.Rollback()
-			return moveErr
+		moved, err := a.hostMoveToTrash(ctx, destination, displacedID)
+		if err != nil {
+			return err
 		}
 		displaced = &moved
-		if _, err = transaction.Exec(
-			`INSERT INTO trash_entries
-				(id, original_path, original_path_key, stored_path, stored_path_key, deleted_at, size, is_directory)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			displacedID, moved.OriginalPath, hostfiles.ComparisonKey(moved.OriginalPath), moved.StoredPath,
-			hostfiles.ComparisonKey(moved.StoredPath), time.Now().UTC().Unix(), moved.Size, moved.Directory,
-		); err != nil {
-			_ = rollback()
-			return fmt.Errorf("无法记录被覆盖的条目: %w", err)
-		}
 	}
 	if err := a.hostRestoreFromTrash(ctx, stored, destination); err != nil {
-		_ = rollback()
-		return err
+		return rollback(err)
 	}
 	restored = true
-	if _, err := transaction.Exec("DELETE FROM trash_entries WHERE id = ?", id); err != nil {
-		if rollbackErr := rollback(); rollbackErr != nil {
-			return fmt.Errorf("无法更新回收站记录: %w; 回滚失败: %v", err, rollbackErr)
-		}
-		return fmt.Errorf("无法更新回收站记录: %w", err)
+
+	// Complete Broker filesystem operations and their SQLite audit writes before
+	// taking the Web write lock for the Trash records.
+	transaction, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return rollback(err)
 	}
-	if err := transaction.Commit(); err != nil {
-		if rollbackErr := rollback(); rollbackErr != nil {
-			return fmt.Errorf("无法提交回收站恢复: %w; 回滚失败: %v", err, rollbackErr)
-		}
-		return fmt.Errorf("无法提交回收站恢复: %w", err)
+	if displaced != nil {
+		_, err = transaction.ExecContext(ctx, `INSERT INTO trash_entries
+			(id, original_path, original_path_key, stored_path, stored_path_key, deleted_at, size, is_directory)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			displacedID, displaced.OriginalPath, hostfiles.ComparisonKey(displaced.OriginalPath),
+			displaced.StoredPath, hostfiles.ComparisonKey(displaced.StoredPath), time.Now().UTC().Unix(), displaced.Size, displaced.Directory)
+	}
+	if err == nil {
+		_, err = transaction.ExecContext(ctx, "DELETE FROM trash_entries WHERE id = ?", id)
+	}
+	if err == nil {
+		err = transaction.Commit()
+	}
+	if err != nil {
+		_ = transaction.Rollback()
+		return rollback(err)
 	}
 	return nil
 }

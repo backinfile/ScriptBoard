@@ -212,6 +212,9 @@ func RunBroker(ctx context.Context, arguments []string, getenv func(string) stri
 	if err != nil {
 		return err
 	}
+	if err := configureHostFilesExchange(hostFilesStagingRoot, *allowedIdentity, *developmentCurrentUser); err != nil {
+		return fmt.Errorf("configure Broker Host Files exchange: %w", err)
+	}
 	legacyExternal := externaltrigger.New(database, externaltrigger.Options{SecretsDirectory: filepath.Join(absolute, "secrets"), SecretStore: vault})
 	hostFileOperationStore, err := privilegebroker.NewBrokerHostFileOperationStore(database)
 	if err != nil {

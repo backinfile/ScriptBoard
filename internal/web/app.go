@@ -656,6 +656,7 @@ type App struct {
 	mcpOAuth                  *mcpaccess.OAuthHTTP
 	mcpProtocol               http.Handler
 	mcpCommands               *mcpcommand.Ledger
+	mcpHostTransfers          *hostTransferStore
 	updates                   *updatepkg.Manager
 	requestRestart            func() error
 	instanceID                string
@@ -945,6 +946,7 @@ func Open(config Config) (*App, error) {
 	application.runControl = runcontrol.New(runcontrol.Options{DB: db, Runs: application.runs, PrepareScript: application.hostPrepareScript, PrepareDirectory: application.hostPrepareDirectory, LoadVariables: application.loadVariables, BeforeStart: application.runQuickGitProjects})
 	application.mcpStore = mcpaccess.NewStore(db, time.Now)
 	application.mcpCommands = mcpcommand.NewLedger(db, time.Now)
+	application.mcpHostTransfers = newHostTransferStore(filepath.Join(stateRoot, "runtime", "mcp-host-files"))
 	application.mcpStore.SetLifecycleObserver(func(event mcpaccess.LifecycleEvent) {
 		var username string
 		var role identity.Role
@@ -1656,6 +1658,9 @@ func (a *App) applyStartupCredentials(username, passwordFile string) error {
 }
 
 func (a *App) Close() error {
+	if a.mcpHostTransfers != nil {
+		a.mcpHostTransfers.close()
+	}
 	a.releaseRemoteMaintenance()
 	if a.remoteLocal != nil {
 		a.remoteLocal.Close()
@@ -4029,160 +4034,17 @@ func (a *App) moveFile(response http.ResponseWriter, request *http.Request) {
 		http.Error(response, "活动运行正在使用同名目标，不能覆盖", http.StatusConflict)
 		return
 	}
-	sameFilesystem, err := a.hostSameFilesystem(request.Context(), source, destination)
+	operationID, err := a.performFileMove(request.Context(), source, destination, targetExists, action == conflictActionOverwrite, func(action, target, result string) {
+		a.recordAuditForRequest(request, action, target, result)
+	})
 	if err != nil {
-		writeHostFileError(response, "无法确定移动边界", err)
+		writeFileWorkflowError(response, err)
 		return
 	}
-	operationID := ""
-	leaseID := ""
-	if sameFilesystem {
-		token, tokenErr := randomToken(18)
-		if tokenErr != nil {
-			http.Error(response, "无法创建移动租约", http.StatusInternalServerError)
-			return
-		}
-		leaseID = "file-mutation:" + token
-	} else {
-		operationID, err = randomToken(18)
-		if err != nil {
-			http.Error(response, "无法创建跨文件系统操作", http.StatusInternalServerError)
-			return
-		}
-		leaseID = "file-operation:" + operationID
-	}
-	brokerCrossMove := !sameFilesystem && a.hostFilesBackend != nil
-	if !brokerCrossMove {
-		if err := a.files.AcquireLease(leaseID, source, destination); err != nil {
-			http.Error(response, "移动路径正在使用中："+err.Error(), http.StatusConflict)
-			return
-		}
-	}
-	leaseOwned := !brokerCrossMove
-	defer func() {
-		if leaseOwned {
-			a.files.ReleaseLease(leaseID)
-		}
-	}()
-	_, _, latestTargetErr := a.hostInfo(request.Context(), destination)
-	latestTargetExists := latestTargetErr == nil
-	if latestTargetErr != nil && !hostFileNotExist(latestTargetErr) {
-		writeHostFileError(response, "无法重新检查移动目标", latestTargetErr)
+	if operationID != "" {
+		http.Redirect(response, request, "/resources/files/operations/"+url.PathEscape(operationID), http.StatusSeeOther)
 		return
 	}
-	if latestTargetExists != targetExists {
-		http.Error(response, "移动目标在确认期间发生变化，请重试", http.StatusConflict)
-		return
-	}
-	var displacedID string
-	var displaced *hostfiles.Trashed
-	if targetExists && action == conflictActionOverwrite {
-		displacedID, err = randomToken(18)
-		if err != nil {
-			http.Error(response, "无法创建覆盖事务", http.StatusInternalServerError)
-			return
-		}
-		moved, err := a.hostMoveToTrash(request.Context(), destination, displacedID)
-		if err != nil {
-			http.Error(response, "无法暂存同名目标："+err.Error(), http.StatusConflict)
-			return
-		}
-		displaced = &moved
-		if _, err := a.db.Exec(
-			`INSERT INTO trash_entries
-				(id, original_path, original_path_key, stored_path, stored_path_key, deleted_at, size, is_directory)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			displacedID, moved.OriginalPath, hostfiles.ComparisonKey(moved.OriginalPath), moved.StoredPath,
-			hostfiles.ComparisonKey(moved.StoredPath), time.Now().UTC().Unix(), moved.Size, moved.Directory,
-		); err != nil {
-			_ = a.hostRestoreFromTrash(request.Context(), moved.StoredPath, moved.OriginalPath)
-			http.Error(response, "无法记录被覆盖的条目", http.StatusInternalServerError)
-			return
-		}
-	}
-	if !sameFilesystem {
-		if brokerCrossMove {
-			displacedStoredPath := ""
-			if displaced != nil {
-				displacedStoredPath = displaced.StoredPath
-			}
-			if _, moveErr := a.hostStartCrossFilesystemMove(request.Context(), operationID, source, destination, displacedStoredPath, displacedID); moveErr != nil {
-				http.Error(response, "unable to start cross-filesystem move: "+moveErr.Error(), http.StatusBadRequest)
-				return
-			}
-			a.recordAuditForRequest(request, "cross_filesystem_move", source+" -> "+destination, "accepted")
-			http.Redirect(response, request, "/resources/files/operations/"+url.PathEscape(operationID), http.StatusSeeOther)
-			return
-		}
-		started := make(chan struct{})
-		finished := make(chan error, 1)
-		current := request.Context().Value(sessionContextKey).(session)
-		sourceAddress := request.RemoteAddr
-		a.fileOperationWG.Add(1)
-		leaseOwned = false
-		go func() {
-			defer a.fileOperationWG.Done()
-			_, moveErr := a.fileMoves.ExecuteWithStart(a.fileOperationCtx, operationID, source, destination, func(hostfiles.FileOperation) { close(started) })
-			if moveErr != nil && displaced != nil {
-				// A post-commit failure remains recoverable and still owns the
-				// destination. Restore an overwritten entry only when the move
-				// engine actually rolled the destination back.
-				if _, destinationErr := a.files.Info(destination); os.IsNotExist(destinationErr) {
-					_ = a.restoreTrackedTrash(request.Context(), displacedID, *displaced)
-				}
-			}
-			result := "succeeded"
-			if moveErr != nil {
-				result = "failed"
-			}
-			a.recordAuditWithRequestActor(request, "cross_filesystem_move", source+" -> "+destination, result, sourceAddress, current.userID, current.username, current.role)
-			finished <- moveErr
-		}()
-		select {
-		case <-started:
-			http.Redirect(response, request, "/resources/files/operations/"+url.PathEscape(operationID), http.StatusSeeOther)
-		case moveErr := <-finished:
-			if moveErr == nil {
-				http.Redirect(response, request, "/resources/files/operations/"+url.PathEscape(operationID), http.StatusSeeOther)
-			} else {
-				http.Error(response, "无法启动跨文件系统移动："+moveErr.Error(), http.StatusBadRequest)
-			}
-		}
-		return
-	}
-	if err := a.hostMove(request.Context(), source, destination); err != nil {
-		if displaced != nil {
-			if restoreErr := a.restoreTrackedTrash(request.Context(), displacedID, *displaced); restoreErr != nil {
-				http.Error(response, "无法移动条目："+err.Error()+"；恢复被覆盖条目失败："+restoreErr.Error(), http.StatusInternalServerError)
-				return
-			}
-		}
-		http.Error(response, "无法移动条目："+err.Error(), http.StatusBadRequest)
-		return
-	}
-	transaction, err := a.db.Begin()
-	if err == nil {
-		err = updateMovedScriptReferences(transaction, source, destination)
-	}
-	if err == nil {
-		err = transaction.Commit()
-	}
-	if err != nil {
-		if transaction != nil {
-			_ = transaction.Rollback()
-		}
-		rollbackErr := a.hostMove(request.Context(), destination, source)
-		if rollbackErr == nil && displaced != nil {
-			rollbackErr = a.restoreTrackedTrash(request.Context(), displacedID, *displaced)
-		}
-		if rollbackErr != nil {
-			http.Error(response, "无法同步更新引用："+err.Error()+"；文件回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		http.Error(response, "无法同步更新引用："+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.recordAuditForRequest(request, "move_entry", source+" -> "+destination, "succeeded")
 	http.Redirect(response, request, filesURL(destinationParent), http.StatusSeeOther)
 }
 
@@ -4271,36 +4133,8 @@ func (a *App) saveText(response http.ResponseWriter, request *http.Request) {
 		writeHostFileError(response, "无法保存文件", err)
 		return
 	}
-	release, err := a.acquireFileMutationLease(relative)
-	if err != nil {
-		http.Error(response, "文件正在使用中："+err.Error(), http.StatusConflict)
-		return
-	}
-	defer release()
-	id, err := randomToken(18)
-	if err != nil {
-		http.Error(response, "无法创建回收条目", http.StatusInternalServerError)
-		return
-	}
-	trashed, err := a.hostSaveText(request.Context(), relative, request.FormValue("digest"), request.FormValue("content"), id, 1<<20)
-	if errors.Is(err, hostfiles.ErrConflict) {
-		http.Error(response, "文件已被外部修改，请重新打开后再保存", http.StatusConflict)
-		return
-	}
-	if err != nil {
-		writeHostFileError(response, "无法保存文件", err)
-		return
-	}
-	_, err = a.db.Exec(
-		`INSERT INTO trash_entries
-			(id, original_path, original_path_key, stored_path, stored_path_key, deleted_at, size, is_directory)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
-		id, trashed.OriginalPath, hostfiles.ComparisonKey(trashed.OriginalPath), trashed.StoredPath,
-		hostfiles.ComparisonKey(trashed.StoredPath), time.Now().UTC().Unix(), trashed.Size,
-	)
-	if err != nil {
-		_ = a.hostRollbackTextSave(request.Context(), relative, trashed.StoredPath)
-		http.Error(response, "无法记录文件旧版本", http.StatusInternalServerError)
+	if _, err := a.saveHostText(request.Context(), relative, request.FormValue("digest"), request.FormValue("content")); err != nil {
+		writeFileWorkflowError(response, err)
 		return
 	}
 	a.recordAuditForRequest(request, "edit_text", relative, "succeeded")
@@ -4571,7 +4405,7 @@ func (a *App) restoreTrash(response http.ResponseWriter, request *http.Request) 
 		http.Error(response, "活动运行正在使用同名目标，不能覆盖", http.StatusConflict)
 		return
 	}
-	release, err := a.acquireFileMutationLease(destination)
+	release, err := a.acquireFileMutationLease(destination, stored)
 	if err != nil {
 		http.Error(response, "恢复目标正在使用中："+err.Error(), http.StatusConflict)
 		return
@@ -4590,18 +4424,13 @@ func (a *App) purgeTrash(response http.ResponseWriter, request *http.Request) {
 		http.Error(response, "永久清理需要 CSRF 和明确确认", http.StatusForbidden)
 		return
 	}
-	id := request.FormValue("id")
-	var original, stored string
-	if err := a.db.QueryRow("SELECT original_path, stored_path FROM trash_entries WHERE id = ?", id).Scan(&original, &stored); err != nil {
+	original, err := a.purgeTrackedHostTrash(request.Context(), request.FormValue("id"))
+	if errors.Is(err, errHostTrashNotFound) {
 		http.Error(response, "回收条目不存在", http.StatusNotFound)
 		return
 	}
-	if err := a.hostPurgeTrash(request.Context(), stored); err != nil {
+	if err != nil {
 		http.Error(response, "无法永久清理条目："+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if _, err := a.db.Exec("DELETE FROM trash_entries WHERE id = ?", id); err != nil {
-		http.Error(response, "回收条目已清理，但无法更新记录", http.StatusInternalServerError)
 		return
 	}
 	a.recordAuditForRequest(request, "purge_trash", original, "succeeded")
@@ -4613,59 +4442,17 @@ func (a *App) cleanupTrash(response http.ResponseWriter, request *http.Request) 
 		http.Error(response, "批量清理需要 CSRF 和明确确认", http.StatusForbidden)
 		return
 	}
-	retention := request.FormValue("retention")
-	retentionDurations := map[string]time.Duration{
-		"1d":  24 * time.Hour,
-		"7d":  7 * 24 * time.Hour,
-		"30d": 30 * 24 * time.Hour,
-	}
-	cutoff := int64(^uint64(0) >> 1)
-	if retention != "all" {
-		duration, ok := retentionDurations[retention]
-		if !ok {
-			http.Error(response, "回收站保留范围无效", http.StatusBadRequest)
-			return
-		}
-		cutoff = time.Now().UTC().Add(-duration).Unix()
-	}
-
-	type purgeTarget struct {
-		id       string
-		original string
-		stored   string
-	}
-	rows, err := a.db.Query("SELECT id, original_path, stored_path FROM trash_entries WHERE deleted_at < ? ORDER BY deleted_at ASC", cutoff)
+	cutoff, err := trashRetentionCutoff(request.FormValue("retention"))
 	if err != nil {
-		http.Error(response, "无法读取待清理的回收条目", http.StatusInternalServerError)
+		http.Error(response, "回收站保留范围无效", http.StatusBadRequest)
 		return
 	}
-	var targets []purgeTarget
-	for rows.Next() {
-		var target purgeTarget
-		if err := rows.Scan(&target.id, &target.original, &target.stored); err != nil {
-			_ = rows.Close()
-			http.Error(response, "无法读取待清理的回收条目", http.StatusInternalServerError)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		http.Error(response, "无法读取待清理的回收条目", http.StatusInternalServerError)
-		return
-	}
-	_ = rows.Close()
 
-	for _, target := range targets {
-		if err := a.hostPurgeTrash(request.Context(), target.stored); err != nil {
-			http.Error(response, "无法永久清理条目："+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if _, err := a.db.Exec("DELETE FROM trash_entries WHERE id = ?", target.id); err != nil {
-			http.Error(response, "回收条目已清理，但无法更新记录", http.StatusInternalServerError)
-			return
-		}
-		a.recordAuditForRequest(request, "purge_trash", target.original, "succeeded")
+	if _, err := a.cleanupTrackedHostTrash(request.Context(), cutoff, func(original string) {
+		a.recordAuditForRequest(request, "purge_trash", original, "succeeded")
+	}); err != nil {
+		http.Error(response, "无法永久清理条目："+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	http.Redirect(response, request, "/resources/trash", http.StatusSeeOther)
 }

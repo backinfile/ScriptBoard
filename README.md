@@ -148,6 +148,16 @@ claude mcp add --transport http scriptboard http://127.0.0.1:8787/mcp
 
 观察权限支持查询主机状态、快捷执行项、运行历史、计划和网站状态。可按状态或来源筛选 Run，再用返回的 `run_id` 读取详情和日志。执行员及以上角色批准 `scriptboard.execute` 后可启动已发布的快捷执行项，或按角色权限停止 Run。
 
+主机文件读权限 `scriptboard.host_files.read` 面向执行员、维护员和管理员，支持浏览、搜索、下载、读取文本与日志、查看权限。维护员和管理员可批准 `scriptboard.host_files.write`，使用上传、编辑、移动、权限设置和回收站操作。写权限包含读权限。移动、修改权限和批量清理需在授权后 10 分钟内调用，超时后重新授权。
+
+Codex 可用下列命令为已添加的连接请求主机文件写权限。需要同时启动快捷运行时，将 `scriptboard.execute` 加入权限列表。
+
+```sh
+codex mcp login scriptboard --scopes scriptboard.host_files.write
+```
+
+大文件用 `stage_host_upload` 每次暂存最多 600 KiB。上传完成后，把 `upload_id` 交给 `upload_host_files` 或 `save_host_text`。批量上传每个文件最多 1 GiB，单批最多 2 GiB。ZIP 最多 2 GiB，用 `archive_id` 和 `next_offset` 继续读取，每段最多 512 KiB。普通文件用 `read_host_file` 按字节范围读取。
+
 可在 YAML 中关闭整组 MCP/OAuth 路由：
 
 ```yaml

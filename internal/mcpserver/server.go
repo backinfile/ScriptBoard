@@ -136,7 +136,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.boundary.RequireOAuth(w, r)
 		return
 	}
-	p, err := h.access.Authenticate(r.Context(), strings.TrimSpace(token), h.boundary.ResourceURL(r))
+	credential := mcpaccess.Credential{Token: strings.TrimSpace(token), Resource: h.boundary.ResourceURL(r)}
+	p, err := h.access.Authenticate(r.Context(), credential.Token, credential.Resource)
 	if err != nil {
 		h.boundary.RequireOAuth(w, r)
 		return
@@ -148,7 +149,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer principalRelease()
-	ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), principalKey{}, p), 30*time.Second)
+	ctx := mcpaccess.WithCredential(context.WithValue(r.Context(), principalKey{}, p), credential)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	h.protocol.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -210,6 +212,9 @@ func (h *Handler) serverForRequest(r *http.Request) *mcp.Server {
 			out, err := h.backend.StopRun(ctx, p, in)
 			return nil, out, err
 		})
+	}
+	if files, ok := h.backend.(HostFilesBackend); ok {
+		addHostFileTools(s, files, p)
 	}
 	return s
 }

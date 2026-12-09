@@ -295,7 +295,12 @@ func (a *App) hostAppendExternalLog(ctx context.Context, requestID, token, entry
 	return errors.New("external Host Files log Broker is unavailable")
 }
 
-func (a *App) hostOpenLogSource(ctx context.Context, path string) (logstream.Source, error) {
+type hostFileLogSource interface {
+	logstream.Source
+	Poll(context.Context, string) ([]logstream.Event, error)
+}
+
+func (a *App) hostOpenLogSource(ctx context.Context, path string) (hostFileLogSource, error) {
 	if a.hostFilesBackend != nil {
 		return a.hostFilesBackend.OpenLogSource(ctx, path)
 	}

@@ -35,8 +35,11 @@ $relayTokenPath = Join-Path $brokerSecrets "mail-relay-token"
 $windowsTemp = [IO.Path]::GetFullPath((Join-Path $env:windir "Temp"))
 $runWorkRoot = Join-Path $windowsTemp ("scriptboard-scm-gate-" + [Guid]::NewGuid().ToString("N"))
 $serviceNames = @("ScriptBoard", "ScriptBoardBroker", "ScriptBoardRunner")
-$installed = $false
+$installationStarted = $false
 $gateStartedAt = Get-Date
+foreach ($name in $serviceNames) {
+    if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Service $name already exists" }
+}
 
 function Invoke-Checked([string]$FilePath, [string[]]$Arguments) {
     & $FilePath @Arguments
@@ -156,6 +159,19 @@ function Assert-PrivateBrokerPath([string]$Path, [string]$WebSID) {
     }
 }
 
+function Uninstall-GateServices {
+    $defined = @(Get-CimInstance Win32_Service -Filter "Name='ScriptBoard' OR Name='ScriptBoardBroker' OR Name='ScriptBoardRunner'")
+    if ($defined.Count -eq 0) { return }
+    $prefix = $programFilesRoot.TrimEnd('\') + '\'
+    foreach ($service in $defined) {
+        $command = $service.PathName.TrimStart('"')
+        if (-not $command.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Service $($service.Name) is outside this gate's installation directory"
+        }
+    }
+    Invoke-Checked (Join-Path $releaseRoot "scriptboard.exe") @("service", "uninstall")
+}
+
 try {
     New-Item -ItemType Directory -Path $releaseRoot, $programFilesRoot, $stateRoot, $brokerSecrets, $runWorkRoot | Out-Null
     Invoke-Checked "icacls.exe" @($gateRoot, "/grant", "*S-1-5-19:(RX)")
@@ -214,20 +230,17 @@ notification_email_recipient: 'security@example.invalid'
 "@
     Write-UTF8NoBOM $configPath $configBody
 
-    foreach ($name in $serviceNames) {
-        if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Service $name already exists" }
-    }
     $oldProgramFiles = $env:ProgramFiles
     $oldProgramW6432 = $env:ProgramW6432
     $env:ProgramFiles = $programFilesRoot
     $env:ProgramW6432 = $programFilesRoot
     try {
+        $installationStarted = $true
         Invoke-Checked (Join-Path $releaseRoot "scriptboard.exe") @("service", "install", "--config", $configPath)
     } finally {
         $env:ProgramFiles = $oldProgramFiles
         $env:ProgramW6432 = $oldProgramW6432
     }
-    $installed = $true
     Invoke-Checked (Join-Path $releaseRoot "scriptboard.exe") @("service", "verify", "--config", $configPath)
 
     Assert-ServiceDefinition "ScriptBoard" "NT AUTHORITY\LocalService" "Auto"
@@ -349,14 +362,16 @@ notification_email_recipient: 'security@example.invalid'
     Wait-ServiceState "ScriptBoardBroker" "Running" | Out-Null
     Write-Host "SERVICE_RESTART_COMMAND: VERIFIED"
 
-    Invoke-Checked (Join-Path $releaseRoot "scriptboard.exe") @("service", "uninstall")
-    $installed = $false
+    Uninstall-GateServices
     foreach ($name in $serviceNames) { Wait-ServiceDeleted $name }
+    $installationStarted = $false
     Write-Host "WINDOWS_SCM_SECURITY_GATE: PASSED"
 } finally {
-    $managedDefinitionExists = $serviceNames | Where-Object { Get-Service -Name $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
-    if (($installed -or $managedDefinitionExists) -and (Test-Path -LiteralPath (Join-Path $releaseRoot "scriptboard.exe"))) {
-        try { & (Join-Path $releaseRoot "scriptboard.exe") service uninstall } catch { Write-Warning $_ }
+    # A failed installation can leave partial services. Check each definition
+    # belongs to this gate before invoking the shared uninstaller.
+    if ($installationStarted) {
+        Uninstall-GateServices
+        foreach ($name in $serviceNames) { Wait-ServiceDeleted $name }
     }
     if (Test-Path -LiteralPath $gateRoot) {
         Remove-Item -LiteralPath $gateRoot -Recurse -Force -ErrorAction SilentlyContinue

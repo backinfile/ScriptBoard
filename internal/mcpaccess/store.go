@@ -36,7 +36,17 @@ type Principal struct {
 	UserID, Username, ClientID, Role string
 	Scopes                           map[string]bool
 	AuthVersion                      int
+	FamilyID                         string
+	GrantUpdatedAt, FamilyCreatedAt  time.Time
 }
+
+// Refresh rotates tokens in the same family. A new grant requires a new family
+// before it can satisfy recent consent for sensitive file operations.
+func (p Principal) RecentHostFilesConsent(now time.Time) bool {
+	age := now.Sub(p.GrantUpdatedAt)
+	return !p.GrantUpdatedAt.IsZero() && age >= 0 && age <= identity.RecentAuthenticationWindow && !p.FamilyCreatedAt.Before(p.GrantUpdatedAt)
+}
+
 type AuthorizationView struct {
 	ID         string
 	Username   string
@@ -124,11 +134,23 @@ func NormalizeScopes(role string, requested []string) ([]string, error) {
 		}
 		wants[ScopeObserve] = true
 	}
+	if wants[ScopeHostFilesWrite] {
+		if !identity.Allows(identity.Role(role), identity.PermissionWriteFiles) {
+			return nil, ErrInvalidGrant
+		}
+		wants[ScopeHostFilesRead] = true
+	}
+	if wants[ScopeHostFilesRead] {
+		if !identity.Allows(identity.Role(role), identity.PermissionReadFiles) {
+			return nil, ErrInvalidGrant
+		}
+		wants[ScopeObserve] = true
+	}
 	if len(wants) == 0 {
 		wants[ScopeObserve] = true
 	}
 	for scope := range wants {
-		if scope != ScopeObserve && scope != ScopeExecute {
+		if scope != ScopeObserve && scope != ScopeExecute && scope != ScopeHostFilesRead && scope != ScopeHostFilesWrite {
 			return nil, ErrInvalidGrant
 		}
 	}
@@ -412,16 +434,17 @@ func (store *Store) Authenticate(ctx context.Context, token, resource string) (P
 	var p Principal
 	var scope, storedResource, currentScope string
 	var tokenAuth, userAuth int
-	var expires int64
+	var expires, grantUpdatedAt, familyCreatedAt int64
 	var tokenRevoked, familyRevoked, authRevoked, clientRevoked sql.NullInt64
 	var enabled bool
-	err := store.db.QueryRowContext(ctx, `SELECT t.user_id,u.username,t.client_id,u.role,t.scopes,t.resource,t.auth_version,u.auth_version,t.expires_at,t.revoked_at,f.revoked_at,a.revoked_at,c.revoked_at,u.enabled,a.scopes FROM mcp_oauth_access_tokens t JOIN mcp_oauth_token_families f ON f.id=t.family_id JOIN mcp_oauth_authorizations a ON a.id=f.authorization_id JOIN mcp_oauth_clients c ON c.client_id=t.client_id JOIN users u ON u.id=t.user_id WHERE t.token_hash=?`, tokenHash(token)).Scan(&p.UserID, &p.Username, &p.ClientID, &p.Role, &scope, &storedResource, &tokenAuth, &userAuth, &expires, &tokenRevoked, &familyRevoked, &authRevoked, &clientRevoked, &enabled, &currentScope)
+	err := store.db.QueryRowContext(ctx, `SELECT t.user_id,u.username,t.client_id,u.role,t.scopes,t.resource,t.auth_version,u.auth_version,t.expires_at,t.revoked_at,f.revoked_at,a.revoked_at,c.revoked_at,u.enabled,a.scopes,a.updated_at,f.created_at,f.id FROM mcp_oauth_access_tokens t JOIN mcp_oauth_token_families f ON f.id=t.family_id JOIN mcp_oauth_authorizations a ON a.id=f.authorization_id JOIN mcp_oauth_clients c ON c.client_id=t.client_id JOIN users u ON u.id=t.user_id WHERE t.token_hash=?`, tokenHash(token)).Scan(&p.UserID, &p.Username, &p.ClientID, &p.Role, &scope, &storedResource, &tokenAuth, &userAuth, &expires, &tokenRevoked, &familyRevoked, &authRevoked, &clientRevoked, &enabled, &currentScope, &grantUpdatedAt, &familyCreatedAt, &p.FamilyID)
 	// 修复授权已缩小但旧令牌仍保留 Execute：每次认证都以当前 Grant Scope 为上限。
 	if err != nil || !enabled || now >= expires || resource != storedResource || tokenAuth != userAuth || tokenRevoked.Valid || familyRevoked.Valid || authRevoked.Valid || clientRevoked.Valid || !scopesWithin(scope, currentScope) {
 		return Principal{}, ErrInvalidToken
 	}
 	p.AuthVersion = userAuth
-	p.Scopes = parseScopes(scope)
+	p.GrantUpdatedAt = time.Unix(0, grantUpdatedAt)
+	p.FamilyCreatedAt = time.Unix(0, familyCreatedAt)
 	normalized, err := NormalizeScopes(p.Role, strings.Fields(scope))
 	if err != nil {
 		return Principal{}, ErrInvalidToken

@@ -193,6 +193,7 @@ func (a *App) downloadBatchFiles(response http.ResponseWriter, request *http.Req
 func writeBatchArchive(destination io.Writer, manifest []batchArchiveEntry, openFile func(string) (io.ReadCloser, error)) (err error) {
 	archive := zip.NewWriter(destination)
 	defer func() { err = errors.Join(err, archive.Close()) }()
+	var buffer []byte
 	for _, entry := range manifest {
 		header, headerErr := zip.FileInfoHeader(entry.info)
 		if headerErr != nil {
@@ -213,7 +214,11 @@ func writeBatchArchive(destination io.Writer, manifest []batchArchiveEntry, open
 		if openErr != nil {
 			return openErr
 		}
-		_, copyErr := io.Copy(target, file)
+		if buffer == nil {
+			// Send larger reads through the Broker when building ZIP archives.
+			buffer = make([]byte, 1<<20)
+		}
+		_, copyErr := io.CopyBuffer(target, file, buffer)
 		closeErr := file.Close()
 		if copyErr != nil || closeErr != nil {
 			return errors.Join(copyErr, closeErr)
@@ -227,89 +232,87 @@ func (a *App) moveBatchFiles(response http.ResponseWriter, request *http.Request
 		http.Error(response, "CSRF Token 无效", http.StatusForbidden)
 		return
 	}
-	items, err := a.canonicalBatchFileItems(request.Context(), request.Form["path"], true)
+	items, destinationDirectory, err := a.performBatchFileMove(request.Context(), request.Form["path"], request.FormValue("working_directory"))
 	if err != nil {
-		writeHostFileError(response, "无法准备批量移动", err)
+		writeFileWorkflowError(response, err)
 		return
 	}
-	destinationDirectory, err := a.hostCanonicalDirectory(request.Context(), request.FormValue("working_directory"))
+	for _, item := range items {
+		a.recordAuditForRequest(request, "move_entry", item.path+" -> "+item.destination, "succeeded")
+	}
+	http.Redirect(response, request, filesURL(destinationDirectory), http.StatusSeeOther)
+}
+
+func (a *App) performBatchFileMove(ctx context.Context, paths []string, directory string) ([]batchFileItem, string, error) {
+	items, err := a.canonicalBatchFileItems(ctx, paths, true)
 	if err != nil {
-		writeHostFileError(response, "移动目标无效", err)
-		return
+		return nil, "", fileWorkflowCause("无法准备批量移动", err)
+	}
+	destinationDirectory, err := a.hostCanonicalDirectory(ctx, directory)
+	if err != nil {
+		return nil, "", fileWorkflowCause("移动目标无效", err)
 	}
 	leasePaths := make([]string, 0, len(items)*2)
 	plannedDestinations := make(map[string]struct{}, len(items))
 	for index := range items {
 		if a.runs.ConflictsPath(items[index].path) {
-			http.Error(response, "活动运行持有所选脚本或其后代的运行租约", http.StatusConflict)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusConflict, "活动运行持有所选脚本或其后代的运行租约")
 		}
-		items[index].destination, err = a.hostDestination(request.Context(), destinationDirectory, hostfiles.Base(items[index].path))
+		items[index].destination, err = a.hostDestination(ctx, destinationDirectory, hostfiles.Base(items[index].path))
 		if err != nil {
-			writeHostFileError(response, "移动目标无效", err)
-			return
+			return nil, "", fileWorkflowCause("移动目标无效", err)
 		}
 		if hostfiles.ComparisonKey(items[index].path) == hostfiles.ComparisonKey(items[index].destination) {
-			http.Error(response, "所选条目已经位于目标目录", http.StatusConflict)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusConflict, "所选条目已经位于目标目录")
 		}
 		if items[index].info.IsDir() && hostfiles.Contains(items[index].path, items[index].destination) {
-			http.Error(response, "目录不能移动到自身或其子目录", http.StatusConflict)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusConflict, "目录不能移动到自身或其子目录")
 		}
 		destinationKey := hostfiles.ComparisonKey(items[index].destination)
 		if _, duplicate := plannedDestinations[destinationKey]; duplicate {
-			http.Error(response, "所选条目中存在相同名称，无法移动到同一目录", http.StatusConflict)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusConflict, "所选条目中存在相同名称，无法移动到同一目录")
 		}
 		plannedDestinations[destinationKey] = struct{}{}
-		if _, _, infoErr := a.hostInfo(request.Context(), items[index].destination); infoErr == nil {
-			http.Error(response, "目标目录中已存在同名条目："+hostfiles.Base(items[index].destination), http.StatusConflict)
-			return
+		if _, _, infoErr := a.hostInfo(ctx, items[index].destination); infoErr == nil {
+			return nil, "", fileWorkflowProblem(http.StatusConflict, "目标目录中已存在同名条目："+hostfiles.Base(items[index].destination))
 		} else if !hostFileNotExist(infoErr) {
-			writeHostFileError(response, "无法检查移动目标", infoErr)
-			return
+			return nil, "", fileWorkflowCause("无法检查移动目标", infoErr)
 		}
-		sameFilesystem, boundaryErr := a.hostSameFilesystem(request.Context(), items[index].path, items[index].destination)
+		sameFilesystem, boundaryErr := a.hostSameFilesystem(ctx, items[index].path, items[index].destination)
 		if boundaryErr != nil {
-			writeHostFileError(response, "无法确定移动边界", boundaryErr)
-			return
+			return nil, "", fileWorkflowCause("无法确定移动边界", boundaryErr)
 		}
 		if !sameFilesystem {
-			http.Error(response, "批量移动暂不支持跨文件系统目标，请在同一文件系统内选择目录", http.StatusBadRequest)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusBadRequest, "批量移动暂不支持跨文件系统目标，请在同一文件系统内选择目录")
 		}
 		leasePaths = append(leasePaths, items[index].path, items[index].destination)
 	}
 	release, err := a.acquireFileMutationLease(leasePaths...)
 	if err != nil {
-		http.Error(response, "所选路径正在使用中："+err.Error(), http.StatusConflict)
-		return
+		return nil, "", fileWorkflowProblem(http.StatusConflict, "所选路径正在使用中："+err.Error())
 	}
 	defer release()
 	moved := 0
 	rollback := func() error {
 		var rollbackErr error
 		for index := moved - 1; index >= 0; index-- {
-			if err := a.hostMove(request.Context(), items[index].destination, items[index].path); err != nil && rollbackErr == nil {
+			if err := a.hostMove(ctx, items[index].destination, items[index].path); err != nil && rollbackErr == nil {
 				rollbackErr = err
 			}
 		}
 		return rollbackErr
 	}
 	for index := range items {
-		if err := a.hostMove(request.Context(), items[index].path, items[index].destination); err != nil {
+		if err := a.hostMove(ctx, items[index].path, items[index].destination); err != nil {
 			rollbackErr := rollback()
 			if rollbackErr != nil {
-				http.Error(response, "无法移动全部条目："+err.Error()+"；回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-				return
+				return nil, "", fileWorkflowProblem(http.StatusInternalServerError, "无法移动全部条目："+err.Error()+"；回滚失败："+rollbackErr.Error())
 			}
-			http.Error(response, "无法移动全部条目："+err.Error(), http.StatusConflict)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusConflict, "无法移动全部条目："+err.Error())
 		}
 		moved++
 	}
-	transaction, err := a.db.BeginTx(request.Context(), nil)
+	transaction, err := a.db.BeginTx(ctx, nil)
 	if err == nil {
 		for _, item := range items {
 			if err = updateMovedScriptReferences(transaction, item.path, item.destination); err != nil {
@@ -326,16 +329,11 @@ func (a *App) moveBatchFiles(response http.ResponseWriter, request *http.Request
 		}
 		rollbackErr := rollback()
 		if rollbackErr != nil {
-			http.Error(response, "无法同步更新引用："+err.Error()+"；文件回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-			return
+			return nil, "", fileWorkflowProblem(http.StatusInternalServerError, "无法同步更新引用："+err.Error()+"；文件回滚失败："+rollbackErr.Error())
 		}
-		http.Error(response, "无法同步更新引用："+err.Error(), http.StatusInternalServerError)
-		return
+		return nil, "", fileWorkflowProblem(http.StatusInternalServerError, "无法同步更新引用："+err.Error())
 	}
-	for _, item := range items {
-		a.recordAuditForRequest(request, "move_entry", item.path+" -> "+item.destination, "succeeded")
-	}
-	http.Redirect(response, request, filesURL(destinationDirectory), http.StatusSeeOther)
+	return items, destinationDirectory, nil
 }
 
 func (a *App) trashBatchFiles(response http.ResponseWriter, request *http.Request) {
@@ -343,33 +341,50 @@ func (a *App) trashBatchFiles(response http.ResponseWriter, request *http.Reques
 		http.Error(response, "CSRF Token 无效", http.StatusForbidden)
 		return
 	}
-	items, err := a.canonicalBatchFileItems(request.Context(), request.Form["path"], true)
+	trashed, err := a.performBatchFileTrash(request.Context(), request.Form["path"], request.FormValue("confirm_references") == "yes")
 	if err != nil {
-		writeHostFileError(response, "无法准备批量回收", err)
+		writeFileWorkflowError(response, err)
 		return
+	}
+	for _, moved := range trashed {
+		a.recordAuditForRequest(request, "trash_entry", moved.OriginalPath, "succeeded")
+	}
+	returnDirectory, _ := hostPathParent(trashed[0].OriginalPath)
+	destination := filesURL(returnDirectory)
+	if returnTo := safeFilesReturnTo(request.FormValue("return_to")); returnTo != "" {
+		destination = returnTo
+	}
+	// Keep batch deletion in the originating file workspace so the list refreshes in place.
+	http.Redirect(response, request, destination, http.StatusSeeOther)
+}
+
+type trackedTrash struct {
+	ID           string `json:"id"`
+	OriginalPath string `json:"original_path"`
+}
+
+func (a *App) performBatchFileTrash(ctx context.Context, selectedPaths []string, confirmReferences bool) ([]trackedTrash, error) {
+	items, err := a.canonicalBatchFileItems(ctx, selectedPaths, true)
+	if err != nil {
+		return nil, fileWorkflowCause("无法准备批量回收", err)
 	}
 	for _, item := range items {
 		if a.runs.ConflictsPath(item.path) {
-			http.Error(response, "活动运行持有所选脚本或其后代的运行租约", http.StatusConflict)
-			return
+			return nil, fileWorkflowProblem(http.StatusConflict, "活动运行持有所选脚本或其后代的运行租约")
 		}
 		externalReferences, countErr := a.countExternalFileReferences(item.path)
 		if countErr != nil {
-			http.Error(response, "Unable to check External Interface file references", http.StatusInternalServerError)
-			return
+			return nil, fileWorkflowProblem(http.StatusInternalServerError, "Unable to check External Interface file references")
 		}
 		if externalReferences != 0 {
-			http.Error(response, "A selected path is still referenced by an External Interface file action", http.StatusConflict)
-			return
+			return nil, fileWorkflowProblem(http.StatusConflict, "A selected path is still referenced by an External Interface file action")
 		}
 		quickCount, scheduleCount, countErr := a.countScriptReferences(item.path)
 		if countErr != nil {
-			http.Error(response, "无法检查条目引用", http.StatusInternalServerError)
-			return
+			return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法检查条目引用")
 		}
-		if (quickCount > 0 || scheduleCount > 0) && request.FormValue("confirm_references") != "yes" {
-			http.Error(response, "所选条目仍被快捷执行或计划引用，请确认后重试", http.StatusConflict)
-			return
+		if (quickCount > 0 || scheduleCount > 0) && !confirmReferences {
+			return nil, fileWorkflowProblem(http.StatusConflict, "所选条目仍被快捷执行或计划引用，请确认后重试")
 		}
 	}
 	paths := make([]string, len(items))
@@ -378,54 +393,48 @@ func (a *App) trashBatchFiles(response http.ResponseWriter, request *http.Reques
 	}
 	release, err := a.acquireFileMutationLease(paths...)
 	if err != nil {
-		http.Error(response, "所选条目正在使用中："+err.Error(), http.StatusConflict)
-		return
+		return nil, fileWorkflowProblem(http.StatusConflict, "所选条目正在使用中："+err.Error())
 	}
 	defer release()
 	ids := make([]string, len(items))
 	for index := range ids {
 		ids[index], err = randomToken(18)
 		if err != nil {
-			http.Error(response, "无法创建回收条目", http.StatusInternalServerError)
-			return
+			return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法创建回收条目")
 		}
 	}
 	trashed := make([]hostfiles.Trashed, 0, len(items))
 	rollback := func() error {
 		var rollbackErr error
 		for index := len(trashed) - 1; index >= 0; index-- {
-			if err := a.hostRestoreFromTrash(request.Context(), trashed[index].StoredPath, trashed[index].OriginalPath); err != nil && rollbackErr == nil {
+			if err := a.hostRestoreFromTrash(ctx, trashed[index].StoredPath, trashed[index].OriginalPath); err != nil && rollbackErr == nil {
 				rollbackErr = err
 			}
 		}
 		return rollbackErr
 	}
 	for index, item := range items {
-		moved, moveErr := a.hostMoveToTrash(request.Context(), item.path, ids[index])
+		moved, moveErr := a.hostMoveToTrash(ctx, item.path, ids[index])
 		if moveErr != nil {
 			rollbackErr := rollback()
 			if rollbackErr != nil {
-				http.Error(response, "无法回收全部条目："+moveErr.Error()+"；回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-				return
+				return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法回收全部条目："+moveErr.Error()+"；回滚失败："+rollbackErr.Error())
 			}
-			http.Error(response, "无法回收全部条目："+moveErr.Error(), http.StatusConflict)
-			return
+			return nil, fileWorkflowProblem(http.StatusConflict, "无法回收全部条目："+moveErr.Error())
 		}
 		trashed = append(trashed, moved)
 	}
 	// Complete Broker mutations before opening the Web transaction so its SQLite write lock cannot block Broker result audits.
-	transaction, err := a.db.BeginTx(request.Context(), nil)
+	transaction, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		rollbackErr := rollback()
 		if rollbackErr != nil {
-			http.Error(response, "无法开始批量回收："+err.Error()+"；回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-			return
+			return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法开始批量回收："+err.Error()+"；回滚失败："+rollbackErr.Error())
 		}
-		http.Error(response, "无法开始批量回收："+err.Error(), http.StatusInternalServerError)
-		return
+		return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法开始批量回收："+err.Error())
 	}
 	for index, moved := range trashed {
-		_, err = transaction.ExecContext(request.Context(), `INSERT INTO trash_entries
+		_, err = transaction.ExecContext(ctx, `INSERT INTO trash_entries
 			(id, original_path, original_path_key, stored_path, stored_path_key, deleted_at, size, is_directory)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, ids[index], moved.OriginalPath, hostfiles.ComparisonKey(moved.OriginalPath), moved.StoredPath,
 			hostfiles.ComparisonKey(moved.StoredPath), time.Now().UTC().Unix(), moved.Size, moved.Directory)
@@ -436,31 +445,22 @@ func (a *App) trashBatchFiles(response http.ResponseWriter, request *http.Reques
 			_ = transaction.Rollback()
 			rollbackErr := rollback()
 			if rollbackErr != nil {
-				http.Error(response, "无法记录批量回收："+err.Error()+"；回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-				return
+				return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法记录批量回收："+err.Error()+"；回滚失败："+rollbackErr.Error())
 			}
-			http.Error(response, "无法记录批量回收："+err.Error(), http.StatusInternalServerError)
-			return
+			return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法记录批量回收："+err.Error())
 		}
 	}
 	if err := transaction.Commit(); err != nil {
 		_ = transaction.Rollback()
 		rollbackErr := rollback()
 		if rollbackErr != nil {
-			http.Error(response, "无法提交批量回收："+err.Error()+"；回滚失败："+rollbackErr.Error(), http.StatusInternalServerError)
-			return
+			return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法提交批量回收："+err.Error()+"；回滚失败："+rollbackErr.Error())
 		}
-		http.Error(response, "无法提交批量回收："+err.Error(), http.StatusInternalServerError)
-		return
+		return nil, fileWorkflowProblem(http.StatusInternalServerError, "无法提交批量回收："+err.Error())
 	}
-	for _, moved := range trashed {
-		a.recordAuditForRequest(request, "trash_entry", moved.OriginalPath, "succeeded")
+	result := make([]trackedTrash, len(trashed))
+	for index, item := range trashed {
+		result[index] = trackedTrash{ID: ids[index], OriginalPath: item.OriginalPath}
 	}
-	returnDirectory, _ := hostPathParent(items[0].path)
-	destination := filesURL(returnDirectory)
-	if returnTo := safeFilesReturnTo(request.FormValue("return_to")); returnTo != "" {
-		destination = returnTo
-	}
-	// Keep batch deletion in the originating file workspace so the list refreshes in place.
-	http.Redirect(response, request, destination, http.StatusSeeOther)
+	return result, nil
 }

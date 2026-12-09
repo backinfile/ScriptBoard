@@ -3,16 +3,24 @@ package auditlog
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 func testStore(t *testing.T) (*Store, *sql.DB) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+strings.ReplaceAll(t.Name(), "/", "-")+"?mode=memory&cache=shared")
+	return testStoreFromDSN(t, "file:"+strings.ReplaceAll(t.Name(), "/", "-")+"?mode=memory&cache=shared")
+}
+
+func testStoreFromDSN(t *testing.T, dsn string) (*Store, *sql.DB) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +58,44 @@ func TestConcurrentAppendsRemainOneLinearChain(t *testing.T) {
 		}
 	}
 	if verification, err := store.Verify(ctx); err != nil || verification.Count != 32 {
+		t.Fatalf("verification=%#v err=%v", verification, err)
+	}
+}
+
+func TestAuditTransactionReservesSQLiteWriterBeforeReading(t *testing.T) {
+	ctx := context.Background()
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "audit.db")) + "?_pragma=busy_timeout(25)"
+	first, database := testStoreFromDSN(t, dsn)
+	if _, err := database.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+
+	writer, err := first.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	otherStore := New(second)
+	_, err = otherStore.Append(ctx, Event{OccurredAt: "1", Action: "second"})
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY {
+		t.Fatalf("second writer entered a pending audit transaction: %v", err)
+	}
+	if _, err := writer.Append(ctx, Event{OccurredAt: "1", Action: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := otherStore.Append(ctx, Event{OccurredAt: "2", Action: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if verification, err := first.Verify(ctx); err != nil || verification.Count != 2 {
 		t.Fatalf("verification=%#v err=%v", verification, err)
 	}
 }

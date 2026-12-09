@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"scriptboard/internal/auditlog"
+	"scriptboard/internal/mcpaccess"
 )
 
 const (
@@ -21,6 +22,7 @@ const (
 type DatabaseSecurity struct {
 	db     *sql.DB
 	audit  *auditlog.Store
+	mcp    *mcpaccess.Store
 	now    func() time.Time
 	anchor interface {
 		Write(context.Context, *auditlog.Store, time.Time) error
@@ -40,7 +42,7 @@ func NewDatabaseSecurity(db *sql.DB, audit *auditlog.Store, now func() time.Time
 	if now == nil {
 		now = time.Now
 	}
-	return &DatabaseSecurity{db: db, audit: audit, now: now}, nil
+	return &DatabaseSecurity{db: db, audit: audit, mcp: mcpaccess.NewStore(db, now), now: now}, nil
 }
 
 func (security *DatabaseSecurity) Authorize(ctx context.Context, request AuthorizationRequest) (Actor, error) {

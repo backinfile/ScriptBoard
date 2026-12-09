@@ -382,30 +382,12 @@ func (service *brokerHostFilesService) LogHistory(ctx context.Context, owner, ha
 	return source.History(ctx, before)
 }
 
-var errHostFilesFollowWindowComplete = errors.New("Host Files follow window complete")
-
 func (service *brokerHostFilesService) LogFollow(ctx context.Context, owner, handle, after string) ([]logstream.Event, error) {
 	source, err := service.logSource(owner, handle)
 	if err != nil {
 		return nil, err
 	}
-	pollContext, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	events := make([]logstream.Event, 0, 32)
-	bytes := 0
-	err = source.Follow(pollContext, after, func(event logstream.Event) error {
-		encoded, _ := json.Marshal(event)
-		if len(events) >= 256 || bytes+len(encoded) > 1<<20 {
-			return errHostFilesFollowWindowComplete
-		}
-		events = append(events, event)
-		bytes += len(encoded)
-		return nil
-	})
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errHostFilesFollowWindowComplete) {
-		return nil, err
-	}
-	return events, nil
+	return source.Poll(ctx, after)
 }
 
 func (service *brokerHostFilesService) CloseLog(_ context.Context, owner, handle string) error {
@@ -692,6 +674,9 @@ func (server *Server) hostFilesOperation(request wireRequest) wireResponse {
 	}
 	actor, action, err := server.authorizeHostFilesOperation(request)
 	if err != nil {
+		if errors.Is(err, errHostFilesOAuthStepUp) {
+			return wireResponse{Status: statusError, ErrorCode: "host_files_step_up", Message: errHostFilesOAuthStepUp.Error()}
+		}
 		server.logOperationFailure(request, "authorization", "host_files_forbidden", err)
 		return wireResponse{Status: statusError, ErrorCode: "host_files_forbidden", Message: "Host Files operation is not authorized"}
 	}
@@ -820,8 +805,13 @@ func (server *Server) hostFilesOperation(request wireRequest) wireResponse {
 		}
 	}
 	if err != nil {
-		if request.Operation == operationHostFilesInfo && os.IsNotExist(err) {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
 			return server.operationFailureResponse(request, "host_files", "host_files_not_found", "Host Files path does not exist", err)
+		case errors.Is(err, hostfiles.ErrConflict):
+			return server.operationFailureResponse(request, "host_files", "host_files_conflict", "Host Files entry has changed or already exists", err)
+		case errors.Is(err, hostfiles.ErrProtected):
+			return server.operationFailureResponse(request, "host_files", "host_files_protected", "Host Files path is protected", err)
 		}
 		return server.operationFailureResponse(request, "host_files", "host_files_failed", "Host Files operation failed", err)
 	}
@@ -836,6 +826,14 @@ func (server *Server) authorizeHostFilesOperation(request wireRequest) (Actor, A
 		Resource: hostFilesResource(payload), Revision: "host-files-v1", ParametersSHA256: parametersDigest(body)}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if request.HostFilesOAuth != nil {
+		authorizer, ok := server.authorizer.(hostFilesOAuthAuthorizer)
+		if !ok {
+			return Actor{}, action, errors.New("Host Files OAuth authorization is unavailable")
+		}
+		actor, err := authorizer.authorizeHostFilesOAuth(ctx, *request.HostFilesOAuth, request.Operation, *payload, action, recent)
+		return actor, action, err
+	}
 	mode := domainAuthorizationCurrentPrivileged
 	if recent {
 		mode = domainAuthorizationRecentPrivileged
@@ -925,8 +923,11 @@ func hostFilesResource(payload *hostFilesWireRequest) string {
 
 func validateHostFilesRequest(request wireRequest) error {
 	if request.HostFiles == nil || request.Capability != "" || request.Action != "" || request.Resource != "" || request.Revision != "" ||
-		request.ParametersSHA256 != "" || len(request.Parameters) != 0 || hasMFAFields(request) || hasPasskeyFields(request) || hasRemoteWebsiteFields(request) || request.MySQL != nil || request.Redis != nil || !validCredentialSessionToken(request.SessionToken) {
+		request.ParametersSHA256 != "" || len(request.Parameters) != 0 || hasMFAFields(request) || hasPasskeyFields(request) || hasRemoteWebsiteFields(request) || request.MySQL != nil || request.Redis != nil || (request.HostFilesOAuth == nil && !validCredentialSessionToken(request.SessionToken)) {
 		return errors.New("Host Files request contains unrelated fields")
+	}
+	if credential := request.HostFilesOAuth; credential != nil && !credential.valid(request.Operation) {
+		return errors.New("Host Files OAuth credential is malformed")
 	}
 	payload := request.HostFiles
 	for _, value := range []string{payload.Path, payload.Directory, payload.Destination, payload.StoredPath} {
@@ -1208,14 +1209,25 @@ func (backend *HostFilesBackend) call(ctx context.Context, operation string, pay
 	if backend == nil || backend.client == nil {
 		return hostFilesWireResponse{}, ErrHostFilesUnavailable
 	}
-	authorization, ok := AuthorizationFromContext(ctx)
-	if !ok {
+	request := wireRequest{Version: ProtocolVersion, Operation: operation, HostFiles: &payload}
+	if authorization, ok := AuthorizationFromContext(ctx); ok {
+		request.RequestID, request.SessionToken = authorization.RequestID, authorization.SessionToken
+	} else if credential := hostFilesOAuthFromContext(ctx, operation); credential != nil {
+		request.RequestID, request.HostFilesOAuth = newHostFilesOAuthRequestID(), credential
+	} else {
 		return hostFilesWireResponse{}, errors.New("privileged Broker Host Files authorization is missing")
 	}
-	response, err := backend.client.call(ctx, wireRequest{Version: ProtocolVersion, Operation: operation, RequestID: authorization.RequestID, SessionToken: authorization.SessionToken, HostFiles: &payload})
+	response, err := backend.client.call(ctx, request)
 	if err != nil {
-		if response.ErrorCode == "host_files_not_found" {
+		switch response.ErrorCode {
+		case "host_files_not_found":
 			return hostFilesWireResponse{}, fmt.Errorf("%w: %v", &os.PathError{Op: "stat", Path: payload.Path, Err: os.ErrNotExist}, err)
+		case "host_files_conflict":
+			return hostFilesWireResponse{}, fmt.Errorf("%w: %v", hostfiles.ErrConflict, err)
+		case "host_files_protected":
+			return hostFilesWireResponse{}, fmt.Errorf("%w: %v", hostfiles.ErrProtected, err)
+		case "host_files_step_up":
+			return hostFilesWireResponse{}, errHostFilesOAuthStepUp
 		}
 		return hostFilesWireResponse{}, fmt.Errorf("%w: %v", ErrHostFilesUnavailable, err)
 	}
@@ -1425,7 +1437,7 @@ func (file *RemoteHostFile) Close() error {
 		return nil
 	}
 	file.closed = true
-	_, err := file.backend.call(file.ctx, operationHostFilesCloseRead, hostFilesWireRequest{Handle: file.handle})
+	_, err := file.backend.call(context.WithoutCancel(file.ctx), operationHostFilesCloseRead, hostFilesWireRequest{Handle: file.handle})
 	return err
 }
 
@@ -1605,6 +1617,13 @@ func (source *RemoteHostFileLogSource) History(ctx context.Context, before strin
 		return logstream.Page{}, errors.Join(err, closeErr, errors.New("privileged Broker returned no Host Files log page"))
 	}
 	return *value.Page, errors.Join(err, closeErr)
+}
+
+// Poll performs one Broker follow window for stateless clients.
+func (source *RemoteHostFileLogSource) Poll(ctx context.Context, after string) ([]logstream.Event, error) {
+	value, err := source.backend.call(ctx, operationHostFilesLogFollow, hostFilesWireRequest{Handle: source.handle, Cursor: after})
+	_, closeErr := source.backend.call(context.WithoutCancel(ctx), operationHostFilesLogClose, hostFilesWireRequest{Handle: source.handle})
+	return value.Events, errors.Join(err, closeErr)
 }
 
 func (source *RemoteHostFileLogSource) Follow(ctx context.Context, after string, emit func(logstream.Event) error) error {

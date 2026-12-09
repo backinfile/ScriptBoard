@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,6 +42,11 @@ func (a *App) oauthAuthorizeGet(response http.ResponseWriter, request *http.Requ
 		http.Error(response, "requested scope is not permitted", http.StatusForbidden)
 		return
 	}
+	if slices.Contains(normalized, mcpaccess.ScopeHostFilesWrite) && !identity.RecentAuthenticationValid(current.reauthenticatedAt, time.Now().UTC()) {
+		target := "/auth/step-up?" + url.Values{"return_to": {request.URL.RequestURI()}}.Encode()
+		http.Redirect(response, request, target, http.StatusSeeOther)
+		return
+	}
 	fields := map[string]string{}
 	for _, name := range []string{"response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method", "resource"} {
 		fields[name] = request.URL.Query().Get(name)
@@ -72,8 +78,8 @@ func (a *App) oauthAuthorizePost(response http.ResponseWriter, request *http.Req
 		return
 	}
 	for _, scope := range normalized {
-		if scope == mcpaccess.ScopeExecute && !identity.RecentAuthenticationValid(current.reauthenticatedAt, time.Now().UTC()) {
-			http.Error(response, "recent authentication is required for execute scope", http.StatusForbidden)
+		if (scope == mcpaccess.ScopeExecute || scope == mcpaccess.ScopeHostFilesWrite) && !identity.RecentAuthenticationValid(current.reauthenticatedAt, time.Now().UTC()) {
+			http.Error(response, "recent authentication is required for "+scope, http.StatusForbidden)
 			return
 		}
 	}

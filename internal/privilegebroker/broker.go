@@ -490,38 +490,39 @@ type capabilityBinding struct {
 }
 
 type wireRequest struct {
-	Workspace             *remoteworkspace.Request `json:"workspace,omitempty"`
-	Version               int                      `json:"version"`
-	Operation             string                   `json:"operation"`
-	RequestID             string                   `json:"request_id"`
-	SessionToken          string                   `json:"session_token,omitempty"`
-	Capability            string                   `json:"capability,omitempty"`
-	Action                Action                   `json:"action"`
-	Resource              string                   `json:"resource"`
-	Revision              string                   `json:"revision"`
-	ParametersSHA256      string                   `json:"parameters_sha256"`
-	Parameters            json.RawMessage          `json:"parameters,omitempty"`
-	MFAUserID             string                   `json:"mfa_user_id,omitempty"`
-	MFAAccount            string                   `json:"mfa_account,omitempty"`
-	MFACode               string                   `json:"mfa_code,omitempty"`
-	PasskeyUserID         string                   `json:"passkey_user_id,omitempty"`
-	PasskeyUsername       string                   `json:"passkey_username,omitempty"`
-	PasskeyName           string                   `json:"passkey_name,omitempty"`
-	PasskeyCredentialID   string                   `json:"passkey_credential_id,omitempty"`
-	PasskeyCredential     *webauthn.Credential     `json:"passkey_credential,omitempty"`
-	RemoteWebsiteID       string                   `json:"remote_website_id,omitempty"`
-	RemoteWebsiteEndpoint string                   `json:"remote_website_endpoint,omitempty"`
-	RemoteWebsiteKey      string                   `json:"remote_website_key,omitempty"`
-	RemoteWebsiteLocale   string                   `json:"remote_website_locale,omitempty"`
-	MySQL                 *mysqlWireRequest        `json:"mysql,omitempty"`
-	Redis                 *redisWireRequest        `json:"redis,omitempty"`
-	HostFiles             *hostFilesWireRequest    `json:"host_files,omitempty"`
-	StateBackup           *stateBackupWireRequest  `json:"state_backup,omitempty"`
-	Registry              *registryWireRequest     `json:"registry,omitempty"`
-	Runtime               *runtimeWireRequest      `json:"runtime,omitempty"`
-	Kubeconfig            *kubeconfigWireRequest   `json:"kubeconfig,omitempty"`
-	HostSecurity          *hostSecurityWireRequest `json:"host_security,omitempty"`
-	ServiceLogs           *serviceLogsWireRequest  `json:"service_logs,omitempty"`
+	Workspace             *remoteworkspace.Request  `json:"workspace,omitempty"`
+	Version               int                       `json:"version"`
+	Operation             string                    `json:"operation"`
+	RequestID             string                    `json:"request_id"`
+	SessionToken          string                    `json:"session_token,omitempty"`
+	Capability            string                    `json:"capability,omitempty"`
+	Action                Action                    `json:"action"`
+	Resource              string                    `json:"resource"`
+	Revision              string                    `json:"revision"`
+	ParametersSHA256      string                    `json:"parameters_sha256"`
+	Parameters            json.RawMessage           `json:"parameters,omitempty"`
+	MFAUserID             string                    `json:"mfa_user_id,omitempty"`
+	MFAAccount            string                    `json:"mfa_account,omitempty"`
+	MFACode               string                    `json:"mfa_code,omitempty"`
+	PasskeyUserID         string                    `json:"passkey_user_id,omitempty"`
+	PasskeyUsername       string                    `json:"passkey_username,omitempty"`
+	PasskeyName           string                    `json:"passkey_name,omitempty"`
+	PasskeyCredentialID   string                    `json:"passkey_credential_id,omitempty"`
+	PasskeyCredential     *webauthn.Credential      `json:"passkey_credential,omitempty"`
+	RemoteWebsiteID       string                    `json:"remote_website_id,omitempty"`
+	RemoteWebsiteEndpoint string                    `json:"remote_website_endpoint,omitempty"`
+	RemoteWebsiteKey      string                    `json:"remote_website_key,omitempty"`
+	RemoteWebsiteLocale   string                    `json:"remote_website_locale,omitempty"`
+	MySQL                 *mysqlWireRequest         `json:"mysql,omitempty"`
+	Redis                 *redisWireRequest         `json:"redis,omitempty"`
+	HostFiles             *hostFilesWireRequest     `json:"host_files,omitempty"`
+	HostFilesOAuth        *hostFilesOAuthCredential `json:"host_files_oauth,omitempty"`
+	StateBackup           *stateBackupWireRequest   `json:"state_backup,omitempty"`
+	Registry              *registryWireRequest      `json:"registry,omitempty"`
+	Runtime               *runtimeWireRequest       `json:"runtime,omitempty"`
+	Kubeconfig            *kubeconfigWireRequest    `json:"kubeconfig,omitempty"`
+	HostSecurity          *hostSecurityWireRequest  `json:"host_security,omitempty"`
+	ServiceLogs           *serviceLogsWireRequest   `json:"service_logs,omitempty"`
 }
 
 type wireResponse struct {
@@ -1319,6 +1320,9 @@ func (client *Client) call(ctx context.Context, request wireRequest) (wireRespon
 func validateWireRequest(request wireRequest) error {
 	if request.Version != ProtocolVersion || !requestIDPattern.MatchString(request.RequestID) {
 		return errors.New("version or request ID is invalid")
+	}
+	if request.HostFilesOAuth != nil && (!isHostFilesOperation(request.Operation) || request.Operation == operationGitProject || request.SessionToken != "") {
+		return errors.New("Host Files OAuth credential is invalid for this operation")
 	}
 	if request.Workspace != nil || isWorkspaceOperation(request.Operation) {
 		if !isWorkspaceOperation(request.Operation) || request.Workspace == nil || !validCredentialSessionToken(request.SessionToken) {

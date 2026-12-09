@@ -126,6 +126,13 @@ func (store *Store) Begin(ctx context.Context) (*Transaction, error) {
 		store.mu.Unlock()
 		return nil, err
 	}
+	// Web and Broker use separate SQLite connections. Reserve the writer
+	// before reading the tail so a concurrent commit cannot stale the snapshot.
+	if _, err := tx.ExecContext(ctx, "UPDATE audit_chain_state SET tail_hash = tail_hash WHERE 0"); err != nil {
+		_ = tx.Rollback()
+		store.mu.Unlock()
+		return nil, fmt.Errorf("reserve SQLite audit writer: %w", err)
+	}
 	return &Transaction{store: store, tx: tx}, nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -117,6 +118,29 @@ func (s *LogSource) History(ctx context.Context, before string) (logstream.Page,
 		}
 	}
 	return page, nil
+}
+
+var errFileLogPollFull = errors.New("file log poll is full")
+
+// Poll reads one bounded follow window for transports that return a single response.
+func (s *LogSource) Poll(ctx context.Context, after string) ([]logstream.Event, error) {
+	pollContext, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	events := make([]logstream.Event, 0, 32)
+	bytes := 0
+	err := s.Follow(pollContext, after, func(event logstream.Event) error {
+		encoded, _ := json.Marshal(event)
+		if len(events) >= 256 || bytes+len(encoded) > 1<<20 {
+			return errFileLogPollFull
+		}
+		events = append(events, event)
+		bytes += len(encoded)
+		return nil
+	})
+	if err != nil && !errors.Is(err, errFileLogPollFull) && (!errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil) {
+		return nil, err
+	}
+	return events, nil
 }
 
 func (s *LogSource) Follow(ctx context.Context, after string, emit func(logstream.Event) error) error {

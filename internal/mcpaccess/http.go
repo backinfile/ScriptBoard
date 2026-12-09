@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	ScopeObserve = "scriptboard.observe"
-	ScopeExecute = "scriptboard.execute"
+	ScopeObserve        = "scriptboard.observe"
+	ScopeExecute        = "scriptboard.execute"
+	ScopeHostFilesRead  = "scriptboard.host_files.read"
+	ScopeHostFilesWrite = "scriptboard.host_files.write"
 )
 
 type HTTPBoundary struct{ canonicalExternalURL string }
@@ -39,7 +41,7 @@ func (boundary *HTTPBoundary) ProtectedResourceMetadata(response http.ResponseWr
 	base := boundary.externalBase(request)
 	writeJSON(response, http.StatusOK, map[string]any{
 		"resource": boundary.ResourceURL(request), "authorization_servers": []string{base},
-		"scopes_supported": []string{ScopeObserve, ScopeExecute}, "bearer_methods_supported": []string{"header"},
+		"scopes_supported": []string{ScopeObserve, ScopeExecute, ScopeHostFilesRead, ScopeHostFilesWrite}, "bearer_methods_supported": []string{"header"},
 	})
 }
 

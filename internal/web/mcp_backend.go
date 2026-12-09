@@ -12,6 +12,7 @@ import (
 	"scriptboard/internal/mcpaccess"
 	"scriptboard/internal/mcpcommand"
 	"scriptboard/internal/mcpserver"
+	"scriptboard/internal/privilegebroker"
 	"scriptboard/internal/runcontrol"
 	"scriptboard/internal/runmanager"
 )
@@ -46,7 +47,7 @@ func (a *App) ListQuickRuns(ctx context.Context, cursor string, limit int) (mcps
 				return result, err
 			}
 			scanCursor = item.ID
-			prepared, err := a.hostPrepareScript(ctx, path)
+			prepared, err := a.hostPrepareScript(privilegebroker.WithMCPQuickRun(ctx, item.ID), path)
 			if err != nil || digest == "" || subtle.ConstantTimeCompare([]byte(prepared.Digest), []byte(digest)) != 1 {
 				continue
 			}
@@ -112,7 +113,7 @@ func (a *App) GetRunLogs(_ context.Context, id, cursor string, limit int) (mcpse
 func (a *App) StartQuickRun(ctx context.Context, p mcpaccess.Principal, input mcpserver.StartQuickRunInput) (any, error) {
 	const tool = "scriptboard.start_quick_run"
 	return a.mcpCommands.Execute(ctx, mcpcommand.Key{UserID: p.UserID, ClientID: p.ClientID, Tool: tool, RequestID: input.RequestID}, func() (any, error) {
-		started, err := a.runControl.Start(ctx, runcontrol.StartRequest{QuickRunID: input.QuickRunID, ConfirmOverlap: input.ConfirmOverlap, PublishedOnly: true, Actor: runcontrol.Actor{UserID: p.UserID, Username: p.Username, Role: identity.Role(p.Role)}})
+		started, err := a.runControl.Start(privilegebroker.WithMCPQuickRun(ctx, input.QuickRunID), runcontrol.StartRequest{QuickRunID: input.QuickRunID, ConfirmOverlap: input.ConfirmOverlap, PublishedOnly: true, Actor: runcontrol.Actor{UserID: p.UserID, Username: p.Username, Role: identity.Role(p.Role)}})
 		if err != nil {
 			if errors.Is(err, runcontrol.ErrNotFound) {
 				return nil, errors.New("forbidden")
