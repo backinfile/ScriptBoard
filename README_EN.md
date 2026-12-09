@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.18.0 adds 22 MCP host file tools with separate OAuth scopes for read and write access. [Release notes (Chinese)](./docs/RELEASE_NOTES.md) · [Upgrade a managed Linux v2.16.4 installation (Chinese)](./docs/upgrade-linux-v2.17.0.md)
+v2.18.1 provides 22 MCP host file tools with separate OAuth read and write scopes, and fixes startup for the managed Linux Broker. [Release notes (Chinese)](./docs/RELEASE_NOTES.md) · [Upgrade a managed Linux v2.16.4 installation (Chinese)](./docs/upgrade-linux-v2.17.0.md)
 
 [简体中文](./README.md) | English
 

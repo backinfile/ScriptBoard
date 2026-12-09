@@ -1,6 +1,6 @@
 # ScriptBoard
 
-v2.18.0 新增 22 项 MCP 主机文件工具，通过 OAuth 分别授权读取和写入。[发布说明](./docs/RELEASE_NOTES.md) · [Linux v2.16.4 受管安装升级步骤](./docs/upgrade-linux-v2.17.0.md)
+v2.18.1 提供 22 项 MCP 主机文件工具，支持 OAuth 读写授权，并修复 Linux 受管 Broker 启动问题。[发布说明](./docs/RELEASE_NOTES.md) · [Linux v2.16.4 受管安装升级步骤](./docs/upgrade-linux-v2.17.0.md)
 
 简体中文 | [English](./README_EN.md)
 

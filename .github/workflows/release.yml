@@ -246,6 +246,18 @@ jobs:
           python3 -c "import zipfile; zipfile.ZipFile('dist/scriptboard-${GITHUB_REF_NAME}-linux-amd64.run').extractall('unpacked')"
           chmod +x ./unpacked/scriptboard
           test "$(./unpacked/scriptboard version --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"])')" = "$GITHUB_REF_NAME"
+      - name: Verify Linux installer starts the managed services
+        run: |
+          set -euo pipefail
+          test ! -e /opt/scriptboard
+          trap 'if [ -x /opt/scriptboard/current/scriptboard ]; then sudo /opt/scriptboard/current/scriptboard service uninstall; fi' EXIT
+          sudo install -d -m 0755 /etc/scriptboard
+          printf 'listen: 127.0.0.1:18787\n' | sudo tee /etc/scriptboard/config.yaml >/dev/null
+          sudo "dist/scriptboard-${GITHUB_REF_NAME}-linux-amd64.run" --config /etc/scriptboard/config.yaml >/dev/null
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --max-time 2 http://127.0.0.1:18787/setup >/dev/null
+          for unit in scriptboard.service scriptboard-broker.service scriptboard-runner.socket; do
+            systemctl is-active --quiet "$unit"
+          done
 
   publish:
     if: startsWith(github.ref, 'refs/tags/')

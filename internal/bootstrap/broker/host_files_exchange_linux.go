@@ -51,5 +51,7 @@ func configureHostFilesExchange(root, allowedIdentity string, developmentCurrent
 	if err := unix.Fchown(exchange, os.Geteuid(), gid); err != nil {
 		return err
 	}
-	return unix.Fchmod(exchange, unix.S_ISGID|0o770)
+	// The Web service stages files under its primary group. Ordinary group
+	// access works under the managed Broker's systemd RestrictSUIDSGID policy.
+	return unix.Fchmod(exchange, 0o770)
 }

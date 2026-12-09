@@ -17,7 +17,7 @@ func TestHostFilesExchangeGrantsWebGroupWriteAccess(t *testing.T) {
 	}
 	for path, mode := range map[string]os.FileMode{
 		filepath.Dir(root): 0o750,
-		root:               os.ModeSetgid | 0o770,
+		root:               0o770,
 	} {
 		info, err := os.Stat(path)
 		if err != nil {
