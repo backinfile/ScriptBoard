@@ -304,4 +304,4 @@ Image versions are ordered newest first by creation time, with unknown dates las
 
 Dashboard registry cards group images by path prefix. Expand or collapse each level; this browser remembers the state separately for each card.
 
-Source builds require Go 1.26.11 or later. See the [release guide (Chinese)](docs/RELEASING.md).
+Source builds require Go 1.26.12 or later. See the [release guide (Chinese)](docs/RELEASING.md).

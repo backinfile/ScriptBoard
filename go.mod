@@ -1,7 +1,7 @@
 module scriptboard
 
-// Go 1.26.11 includes the standard library fixes for GO-2026-6809 and GO-2026-6859.
-go 1.26.11
+// Go 1.26.12 fixes the net/http and mime/multipart issues reported by the release scan.
+go 1.26.12
 
 require (
 	github.com/Microsoft/go-winio v0.6.2
