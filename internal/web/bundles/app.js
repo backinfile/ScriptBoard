@@ -1167,6 +1167,8 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     "zh-CN": {
       current: "数据正常", attention: "需要关注", stale: "数据已过期",
       activeRuns: "个活动 Run", processing: "处理中…", complete: "实时输出已结束",
+      notificationsBlocked: "浏览器已阻止通知", notificationsUnavailable: "浏览器通知不可用",
+      notificationsInsecure: "需要 HTTPS 或本机访问", websiteDown: "网站故障", websiteRecovered: "网站已恢复",
       connected: "实时输出已连接", disconnected: "实时输出连接中断",
       loading: "加载中…", loadFailed: "页面加载失败", retry: "重试",
       submitFailed: "操作未完成，请检查网络后重试。为避免重复操作，ScriptBoard 不会自动再次提交。",
@@ -1194,12 +1196,14 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       conflictMore: "个其他同名文件",
       statuses: {
         starting: "正在启动", running: "运行中", stopping: "正在停止", timing_out: "正在超时终止",
-        succeeded: "成功", failed: "失败", stopped: "已停止", timed_out: "已超时", rejected: "已拒绝"
+        succeeded: "成功", failed: "失败", cancelled: "已取消", stopped: "已停止", timed_out: "已超时", rejected: "已拒绝"
       }
     },
     "en-US": {
       current: "Data current", attention: "Attention needed", stale: "Data stale",
       activeRuns: "active Runs", processing: "Processing…", complete: "Live output complete",
+      notificationsBlocked: "Notifications blocked", notificationsUnavailable: "Browser notifications unavailable",
+      notificationsInsecure: "Requires HTTPS or localhost", websiteDown: "Website down", websiteRecovered: "Website recovered",
       connected: "Live output connected", disconnected: "Live output disconnected",
       loading: "Loading…", loadFailed: "Unable to load this page", retry: "Retry",
       submitFailed: "The action did not complete. Check your connection and retry. ScriptBoard will not resubmit it automatically.",
@@ -1228,7 +1232,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       conflictMore: "more name conflicts",
       statuses: {
         starting: "Starting", running: "Running", stopping: "Stopping", timing_out: "Timing out",
-        succeeded: "Succeeded", failed: "Failed", stopped: "Stopped", timed_out: "Timed out", rejected: "Rejected"
+        succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled", stopped: "Stopped", timed_out: "Timed out", rejected: "Rejected"
       }
     }
   };
@@ -4955,6 +4959,119 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
       pause?.removeEventListener("click", toggle);
       if (root._toggleLogPause === toggle) root._toggleLogPause = null;
     });
+  }
+
+  function initBrowserNotifications() {
+    const user = document.querySelector("[data-notification-user]")?.dataset.notificationUser;
+    if (!user) return () => {};
+    const key = `scriptboard.notifications.${user}`;
+    const enabled = kind => localStorage.getItem(`${key}.${kind}`) === "on";
+    let subscription = null, unavailable = false, leaving = false;
+
+    function listen(signal) {
+      const url = new URL("/monitor/notifications/events", location.origin);
+      url.searchParams.set("user", user);
+      // Bridge a full page navigation or a handoff to another open tab.
+      const [stamp, after] = (localStorage.getItem(key + ".resume") || "").split("/");
+      localStorage.removeItem(key + ".resume");
+      if (after && Date.now() - Number(stamp) < 15000) url.searchParams.set("after", after);
+      const stream = new EventSource(url);
+      let cursor = "";
+      stream.addEventListener("ready", event => { cursor = event.lastEventId; });
+      stream.onerror = () => {
+        // Release the tab lock when sign-out permanently closes the stream.
+        if (stream.readyState === EventSource.CLOSED && !signal.aborted) {
+          unavailable = true;
+          sync();
+        }
+      };
+      stream.onmessage = event => {
+        cursor = event.lastEventId;
+        if (Notification.permission !== "granted") return sync();
+        const { kind, state, name, id } = JSON.parse(event.data);
+        if (!enabled(kind)) return;
+        const run = kind === "run";
+        const result = run ? `Run · ${words().statuses[state]}`
+          : state === "down" ? words().websiteDown : words().websiteRecovered;
+        try {
+          const notice = new Notification(`ScriptBoard · ${result}`, {
+            body: name, tag: `${key}.${kind}.${id}.${cursor}`,
+          });
+          notice.onclick = () => {
+            notice.close();
+            window.focus();
+            navigate((run ? "/history/runs/" : "/monitor/websites/") + encodeURIComponent(id));
+          };
+        } catch {
+          unavailable = true;
+          sync();
+        }
+      };
+      return new Promise(resolve => {
+        signal.addEventListener("abort", () => {
+          stream.close();
+          resolve();
+          if (leaving && cursor) localStorage.setItem(key + ".resume", Date.now() + "/" + cursor);
+        }, { once: true });
+      });
+    }
+
+    function sync() {
+      const permission = window.Notification?.permission;
+      let reason = !window.isSecureContext ? words().notificationsInsecure
+        : !permission || !window.EventSource || unavailable ? words().notificationsUnavailable
+        : permission === "denied" ? words().notificationsBlocked : "";
+      let active = false;
+      try {
+        active = !reason && permission === "granted" && (enabled("run") || enabled("website"));
+      } catch { reason = words().notificationsUnavailable; }
+      const panel = document.querySelector("[data-browser-notifications]");
+      if (panel) {
+        panel.hidden = false;
+        panel.querySelector("[data-notification-status]").textContent = reason;
+        for (const input of panel.querySelectorAll("[data-notify]")) {
+          input.disabled = Boolean(reason);
+          input.checked = active && enabled(input.dataset.notify);
+        }
+      }
+      if (!active || leaving) {
+        subscription?.abort();
+        subscription = null;
+        return;
+      }
+      if (subscription) return;
+      subscription = new AbortController();
+      const { signal } = subscription;
+      // One tab owns the stream. A waiting tab takes over when the owner leaves.
+      if (navigator.locks) {
+        navigator.locks.request(key, { signal }, () => listen(signal)).catch(() => {
+          if (!signal.aborted) listen(signal);
+        });
+      } else {
+        listen(signal);
+      }
+    }
+
+    document.addEventListener("change", async event => {
+      const input = event.target.closest("[data-browser-notifications] [data-notify]");
+      if (!input) return;
+      const on = input.checked;
+      input.disabled = true;
+      try {
+        if (on && Notification.permission === "default") await Notification.requestPermission();
+        const preference = key + "." + input.dataset.notify;
+        if (on && Notification.permission === "granted") localStorage.setItem(preference, "on");
+        else localStorage.removeItem(preference);
+      } catch { unavailable = true; }
+      sync();
+    });
+    window.addEventListener("storage", event => {
+      if (!event.key || event.key === key + ".run" || event.key === key + ".website") sync();
+    });
+    window.addEventListener("focus", sync);
+    window.addEventListener("pagehide", () => { leaving = true; sync(); });
+    window.addEventListener("pageshow", () => { leaving = false; sync(); });
+    return sync;
   }
 
   function initStatus() {
@@ -9371,6 +9488,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
     initExternalEntryForm(document, cleanups);
 	initVariableForm(document, cleanups);
     initDisplaySettings(cleanups);
+    syncBrowserNotifications();
     initEmbeddingSettings(document, cleanups);
 	initSecurityDialogs(cleanups);
 	initMySQLDrawers(cleanups);
@@ -9711,6 +9829,7 @@ if (window.location.pathname === "/setup" && window.location.hash.startsWith("#t
   // Fix: render icon hover labels in the browser top layer so drawers,
   // dialogs, and clipped record containers cannot cover copy feedback.
   initIconTooltipLayer();
+  const syncBrowserNotifications = initBrowserNotifications();
   initPage();
   initStatus();
 })();

@@ -591,6 +591,7 @@ type App struct {
 	auditLog                  *auditlog.Store
 	auditCheckpoint           AuditCheckpoint
 	securityEvents            *securityevents.Manager
+	browserNotifications      browserNotificationFeed
 	auditCheckpointStop       context.CancelFunc
 	auditCheckpointWG         sync.WaitGroup
 	approvalUploads           *externalapproval.Store
@@ -833,7 +834,10 @@ func Open(config Config) (*App, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("configure security event forwarding: %w", err)
 	}
-	application.auditLog.SetObserver(application.securityEvents.Observe)
+	application.auditLog.SetObserver(func(event auditlog.CommittedEvent) {
+		application.browserNotifications.publish(event)
+		application.securityEvents.Observe(event)
+	})
 	application.auditCheckpoint = config.AuditCheckpoint
 	if application.auditCheckpoint == nil {
 		application.auditCheckpoint, err = auditcheckpoint.New(auditcheckpoint.Options{StateRoot: stateRoot, SecretStore: credentialStore})

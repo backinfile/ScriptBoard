@@ -181,7 +181,7 @@ type shellNavigationGroup struct {
 
 type applicationShellData struct {
 	Locale                                webLocale
-	Username, CSRFToken, ReturnTo         string
+	UserID, Username, CSRFToken, ReturnTo string
 	ApplicationName                       string
 	Version                               string
 	Role                                  string
@@ -261,7 +261,7 @@ func (a *App) addApplicationShell(request *http.Request, body []byte) []byte {
 		applicationName = defaultApplicationName
 	}
 	_ = applicationShellTemplate.Execute(&shell, applicationShellData{
-		Locale: locale, Username: username, Role: string(current.role), CSRFToken: current.csrfToken, ReturnTo: request.URL.RequestURI(), Version: displayShellVersion(buildinfo.Current().Version),
+		Locale: locale, UserID: current.userID, Username: username, Role: string(current.role), CSRFToken: current.csrfToken, ReturnTo: request.URL.RequestURI(), Version: displayShellVersion(buildinfo.Current().Version),
 		ApplicationName: applicationName,
 		Environment:     environment, Status: status, StatusState: statusState, CurrentErrorCount: currentShellErrorCount(shellStatus), ActiveRuns: shellStatus.ActiveRuns, ActiveRunID: shellStatus.ActiveRunID,
 		WebsiteState: shellStatus.WebsiteState, WebsiteDown: shellStatus.WebsiteDown, WebsiteVerifying: shellStatus.WebsiteVerifying,

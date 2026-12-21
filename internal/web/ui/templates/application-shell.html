@@ -4,7 +4,7 @@
 <span data-lucide="panel-left-open" aria-hidden="true"></span><span class="sr-only">{{t .Locale "shell.open_navigation"}}</span>
 </button>
 <div class="sidebar-scrim" data-sidebar-close hidden></div>
-<aside class="app-sidebar" id="app-sidebar" data-pjax-nav aria-label="{{t .Locale "shell.navigation"}}">
+<aside class="app-sidebar" id="app-sidebar" data-pjax-nav aria-label="{{t .Locale "shell.navigation"}}" data-notification-user="{{.UserID}}">
   <div class="sidebar-head">
     <a class="brand-wordmark" href="/monitor" aria-label="{{.ApplicationName}}{{if .Version}} {{.Version}}{{end}}"><span class="brand-mark" aria-hidden="true"><span data-lucide="square-terminal"></span></span><span class="brand-name {{brandNameSizeClass .ApplicationName}}">{{.ApplicationName}}</span>{{if .Version}}<span class="brand-version">{{.Version}}</span>{{end}}</a>
     <div class="sidebar-head__actions">

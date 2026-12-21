@@ -120,6 +120,7 @@ func (a *App) routes() http.Handler {
 	mux.Handle("POST /monitor/security/windows-firewall/delete", a.requireStepUp(identity.PermissionManageSystem, http.HandlerFunc(a.deleteWindowsFirewallRule)))
 	mux.Handle("GET /monitor/data", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.overviewData)))
 	mux.Handle("GET /monitor/status", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.shellStatus)))
+	mux.Handle("GET /monitor/notifications/events", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.browserNotificationEvents)))
 	mux.Handle("GET /monitor/applications", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.applicationsPage)))
 	mux.Handle("GET /monitor/applications/data", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.applicationsData)))
 	mux.Handle("GET /monitor/applications/{id}/logs", a.requirePermission(identity.PermissionObserve, http.HandlerFunc(a.applicationLogPage)))
